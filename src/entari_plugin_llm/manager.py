@@ -11,17 +11,11 @@ from satori.parser import unescape
 
 from .capabilities import supports_vision
 from .config import _conf, get_model_config
-from .context import group_context
 from .event import LLMCollectVariableEvent, LLMResponseEvent
 from .locks import owner_lock_key, session_locks
 from .log import logger
 from .service import llm
 from .sessions import SessionInfo, resolve_session_owner
-
-
-def _current_message_id(session: UserSession) -> str | None:
-    message = getattr(session.internal.event, "message", None)
-    return message.id if message is not None else None
 
 
 class LLMSessionManager:
@@ -115,19 +109,6 @@ class LLMSessionManager:
             )
             sender = str(session.user_id) if not sender_name else f"{sender_name}({session.user_id})"
             text = f"sender {sender}: {text}"
-            context = group_context.consume(
-                str(owner),
-                current_id=_current_message_id(session),
-                limit=_conf.group_context_limit,
-            )
-            if addressed:
-                text = f"{context}\n\n[当前消息]\n{text}" if context else text
-            else:
-                notice = (
-                    "[当前消息不是对你发的。你应该作为一位旁观者来选择是否参与对话。如果你判断这条消息不需要你回应，"
-                    "请调用 no_reply 工具结束本轮，不要发送任何内容。]"
-                )
-                text = f"{context}\n\n{notice}\n{text}" if context else f"{notice}\n{text}"
 
         content: list[dict[str, Any]] = []
         if text:

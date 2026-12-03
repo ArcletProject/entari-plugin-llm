@@ -83,7 +83,6 @@ plugins:
       ::no_reply: {}
     memory:
       enabled: true
-    group_context_limit: 20
 
     prompt: |
       1. 你是一个由用户提供信息并回答问题的智能助手。请根据用户提供的信息，尽可能准确和简洁地回答他们的问题。
