@@ -72,7 +72,7 @@ def normalize_elements(elements: Iterable[Element]) -> str:
                     result += f"[合并消息]({normalize_elements(children)})"
                 else:
                     result += f"[消息]({normalize_elements(children)})"
-            case "quote":
+            case "quote" | "author":
                 # 引用消息单独处理，忽略内容
                 continue
             case _:
@@ -123,31 +123,16 @@ def _clean_element(element: Element) -> Element:
 
 def elements_to_chain(data: list[dict], *, text_limit: int = 400) -> str:
     results = ""
-    for j in data:
+    for j in data[:200]:
         element = _parse_element(j)
         element = _clean_element(element)
-        results += element.dumps(strip=False)
-    return results[:text_limit]
-
-
-if __name__ == '__main__':
-    from satori.parser import parse
-    msg = """
-    <p>这是一个测试消息。</p>
-    <p>包含各种元素：</p>
-    <p><at type="all" name="全体成员" /></p>
-    <p><img src="https://example.com/image.png" name="示例图片" /></p>
-    <p><a href="https://example.com">示例链接</a></p>
-    <p><sharp id="12345" /></p>
-    """
-    elements = parse(msg)
-    normalized_text = normalize_elements(elements)
-    dumped_elements = dump_elements(elements)
-
-    print("Normalized Text:")
-    print(normalized_text)
-    print("\nDumped Elements:")
-    print(dumped_elements)
-    print("\nElements to Chain:")
-    chain_text = elements_to_chain(dumped_elements)
-    print(chain_text)
+        if element.tag() == "quote":
+            continue
+        if element.tag() == "text":
+            text = element.dumps(strip=False)
+            if len(text) > text_limit:
+                text = text[:text_limit] + "..."
+            results += text
+        else:
+            results += element.dumps(strip=False)
+    return results

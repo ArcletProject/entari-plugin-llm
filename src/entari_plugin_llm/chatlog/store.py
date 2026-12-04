@@ -6,7 +6,7 @@ from sqlalchemy import select, and_
 from entari_plugin_database import AsyncSession
 
 from .model import Message
-from .normalize import utc_now_naive
+from .normalize import utc_now_naive, clean_name
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class IncomingMessage:
     is_notice_me: bool = False
     is_reply_me: bool = False
 
-# `store.py` 按 §6.1–§6.4 实现：`limit` 与 `before`/`after` 在函数内部 clamp；`recent_messages` 在 `minutes>0` 时只查窗口（`time >= utc_now_naive() - timedelta(minutes=minutes)`），查询结果按 `time DESC, id DESC` 取 limit 后反转；`messages_around` 用 `(time, id)` keyset；`mark_recalled` 取 scope 内 7 天最新一行（`time DESC, id DESC LIMIT 1`），若给 `user_id` 则加入过滤。`insert_message` 直接 `add/flush/commit` 并返回 `id`。
+
 async def insert_message(db: AsyncSession, record: IncomingMessage) -> int:   # add → flush → commit → 返回 id
     async with db.begin():
         message = Message(
@@ -42,7 +42,7 @@ async def insert_message(db: AsyncSession, record: IncomingMessage) -> int:   # 
             channel_id=record.scope.channel_id,
             user_id=record.user_id,
             message_id=record.message_id,
-            sender_name=record.sender_name,
+            sender_name=clean_name(record.sender_name),
             plain_text=record.plain_text,
             elements=record.elements,
             reply=record.reply,
