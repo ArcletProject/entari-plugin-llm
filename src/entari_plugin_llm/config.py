@@ -118,6 +118,8 @@ class Config(BasicConfModel, extra="allow"):
     """是否在带历史记录运行前移除历史消息中的图片，避免过期链接导致请求失败"""
     silent_reply: bool = True
     """是否允许机器人在未被明确叫到时调用 no_reply 工具结束本轮"""
+    chatlog_enabled: bool = False
+    """是否启用消息记录功能。启用后，插件会记录所有消息并提供查询历史消息的能力。"""
 
     def _reload_tools(self):
         loaded_tools: dict[str, dict[str, Any]] = {}

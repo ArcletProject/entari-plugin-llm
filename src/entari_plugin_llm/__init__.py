@@ -40,6 +40,7 @@ load_tools(_conf.tools)
 from .handlers import chat as chat
 from .handlers import check as check
 from .handlers import command as command
+from .handlers import chatlog as chatlog
 from .handlers import maintenance as maintenance
 
 __all__ = [
@@ -47,6 +48,7 @@ __all__ = [
     "chat",
     "check",
     "command",
+    "chatlog",
     "register_tool",
     "LLMCollectVariableEvent",
     "LLMToolEvent",

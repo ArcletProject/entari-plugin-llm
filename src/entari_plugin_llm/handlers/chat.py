@@ -1,14 +1,15 @@
 import random
 from collections import deque
 
-from arclet.entari import ChannelType, MessageChain, MessageCreatedEvent, Reply, metadata
+from arclet.entari import MessageChain, MessageCreatedEvent, Reply, metadata
 from arclet.entari.config import config_model_keys, config_model_validate
 from arclet.entari.event.api import SendResponse
 from arclet.entari.event.config import ConfigReload
 from arclet.letoderea import BLOCK, on
 from arclet.letoderea.context import Contexts
 from entari_plugin_user import UserSession  # entari: plugin
-from satori import Quote, Author, select
+
+from entari_plugin_llm.chatlog.format import format_quote_blockquote
 
 from ..config import Config, _conf
 from ..exception import ModelNotFoundError
@@ -35,22 +36,6 @@ async def _record(event: SendResponse):
         RECORD.append(event.session.event.sn)
 
 
-def quote_prefix(reply: Reply) -> str | None:
-    """把引用消息渲染成一段纯文本，避免 <author> 标签混进当前消息。"""
-    if not reply.quote.children:
-        return
-
-    author = select(reply.quote, Author)
-    if author:
-        name = author[0].name or author[0].id
-    else:
-        user = reply.origin.user
-        name = (user.name or user.id) if user is not None else "未知"
-
-    content = MessageChain(reply.quote.children).exclude(Author, Quote)
-    return f"[引用 {name}: {content!s}]"
-
-
 @on(MessageCreatedEvent, priority=1000, label="AI-对话")
 async def run_conversation(
     session: UserSession,
@@ -69,16 +54,13 @@ async def run_conversation(
     else:
         return BLOCK
     content = session.session.elements
-    if reply:
-        prefix = quote_prefix(reply)
-        if prefix:
-            content = MessageChain(prefix + "\n") + content
     try:
         answer = await LLMSessionManager.chat(
             content,
             session=session,
             ctx=ctx,
             addressed=is_reply_me or is_notice_me,
+            quote_text=format_quote_blockquote(reply) if reply else None
         )
         await LLMSessionManager.send_answer(session, answer, ctx)
     except ModelNotFoundError as e:

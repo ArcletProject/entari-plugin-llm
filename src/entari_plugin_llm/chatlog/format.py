@@ -63,22 +63,26 @@ def format_history_chain(
 def format_quote_blockquote(reply: Reply | None) -> str | None:
     if not reply:
         return None
+    author_id = "未知"
+    author_name = "未知"
     if reply.origin:
         origin = reply.origin
         author_name = (
             (origin.member.nick if origin.member else None)
             or ((origin.user.nick or origin.user.name) if origin.user else None)
-            or "未知"
+            or author_name
         )
+        author_id = str(origin.user.id) if origin.user else author_id
         if authors := select(origin.message, Author):
+            author_id = authors[0].id
             author_name = authors[0].name or authors[0].id
         content = normalize_elements(elem.raw() for elem in origin.message)
     else:
-        author_name = "未知"
         if authors := select(reply.quote.children, Author):
+            author_id = authors[0].id
             author_name = authors[0].name or authors[0].id
         content = normalize_elements(elem.raw() for elem in reply.quote.children)
     content = content.replace("\n", "\n> ")
     if len(content) > 2000:
         content = content[:2000] + "…"
-    return f"> **{author_name}**:\n> {content}"
+    return f"> **{author_name}({author_id})**:\n> {content}"

@@ -68,6 +68,7 @@ class LLMSessionManager:
         model: str | None = None,
         new: bool = False,
         addressed: bool = True,
+        quote_text: str | None = None,
     ) -> str | None:
         owner = resolve_session_owner(session)
         async with session_locks.acquire(owner_lock_key(owner)):
@@ -79,6 +80,7 @@ class LLMSessionManager:
                 new=new,
                 owner=owner,
                 addressed=addressed,
+                quote_text=quote_text,
             )
 
     @classmethod
@@ -92,6 +94,7 @@ class LLMSessionManager:
         new: bool,
         owner: int | str,
         addressed: bool,
+        quote_text: str | None = None,
     ) -> str | None:
         llm_session = None if new else await llm.session_store.current(owner)
         if llm_session is None:
@@ -100,16 +103,16 @@ class LLMSessionManager:
 
         selected_model = llm_session.model or model or get_model_config(None, session.channel.id).name
         text = unescape(str(user_prompt))
-        if session.channel_type == ChannelType.TEXT:
-            event = session.session.event
-            sender_name = (
-                (event.member.nick if event.member else None)
-                or session.user_name
-                or ((event.user.nick or event.user.name) if event.user else None)
-            )
-            sender = str(session.user_id) if not sender_name else f"{sender_name}({session.user_id})"
-            text = f"sender {sender}: {text}"
-
+        if quote_text:
+            text = f"{quote_text}\n\n{text}"
+        event = session.session.event
+        sender_name = (
+            (event.member.nick if event.member else None)
+            or session.user_name
+            or ((event.user.nick or event.user.name) if event.user else None)
+        )
+        author = f'<author id="{session.user_id}" name="{sender_name or session.user_id}({session.platform_id})"/>'
+        text = f"{author} {text}"
         content: list[dict[str, Any]] = []
         if text:
             content.append({"type": "text", "text": text})

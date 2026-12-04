@@ -6,6 +6,7 @@ from entari_plugin_user import UserSession  # entari: plugin
 from satori import At
 
 from .._jsondata import set_default_model
+from ..chatlog.format import format_quote_blockquote
 from ..config import get_model_config, get_model_list
 from ..exception import ModelNotFoundError, NewSessionExistsError
 from ..manager import LLMSessionManager
@@ -189,13 +190,12 @@ async def main_chat(
 ):
     user_prompt = MessageChain([])
 
-    if reply := ctx.get(ITEM_MESSAGE_REPLY):
-        user_prompt += reply.origin.message
+    reply = ctx.get(ITEM_MESSAGE_REPLY)
 
     if content.available:
         user_prompt += content.result
 
-    if not user_prompt:
+    if not user_prompt and not reply:
         resp = await session.prompt("需要我为你做些什么？")
         if not resp:
             await session.send("等待超时")
@@ -212,6 +212,7 @@ async def main_chat(
             ctx=ctx,
             model=conf.name,
             new=new_opt.result,
+            quote_text=format_quote_blockquote(reply) if reply else None
         )
         if answer != "[END_OF_RESPONSE]":
             await LLMSessionManager.send_answer(session, answer, ctx)
