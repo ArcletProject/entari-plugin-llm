@@ -30,13 +30,17 @@ def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None) -> di
         return None
     origin = reply.origin
     msg = origin.message or reply.quote.children
+    sender_name = (
+        (origin.member.nick if origin.member else None)
+        or ((origin.user.nick or origin.user.name) if origin.user else None)
+    )
     snapshot = {
         "quote_id": reply.quote.id,
         "db_id": db_id,
         "message_id": origin.id,
         "time": to_utc_naive(origin.created_at) if origin.created_at else None,
         "user_id": origin.user.id if origin and origin.user else None,
-        "sender_name": clean_name(origin.member.nick if origin and origin.member else (origin.user.nick if origin and origin.user else None)) if origin else None,
+        "sender_name": clean_name(sender_name) if sender_name else None,
         "is_self": origin.user.id == account_id if origin and origin.user else False,
         "plain_text": normalize_elements(elem.raw() for elem in msg),
         "elements": dump_elements(elem.raw() for elem in msg),
@@ -60,14 +64,19 @@ async def record_message(event: MessageCreatedEvent, _: SqlalchemyService, reply
                 channel_id=event.channel.id,
             )
             db_id = await resolve_quote_id(db, scope, reply.quote.id) if reply and reply.quote.id else None
+            content = [elem.raw() for elem in event.content]
+            sender_name = (
+                (event.member.nick if event.member else None)
+                or ((event.user.nick or event.user.name) if event.user else None)
+            )
             record = IncomingMessage(
                 time=to_utc_naive(event.timestamp) if event.timestamp else utc_now_naive(),
                 scope=scope,
                 user_id=event.user.id,
                 message_id=event.message.id,
-                sender_name=clean_name(event.member.nick if event.member else (event.user.nick if event.user else None)),
-                plain_text=normalize_elements(event.content),
-                elements=dump_elements(event.content),
+                sender_name=clean_name(sender_name),
+                plain_text=normalize_elements(content),
+                elements=dump_elements(content),
                 reply=build_reply_snapshot(reply, event.account.self_id, db_id) if reply else None,
                 is_self=False,
                 is_notice_me=is_notice_me,
@@ -75,7 +84,7 @@ async def record_message(event: MessageCreatedEvent, _: SqlalchemyService, reply
             )
             await insert_message(db, record)
         except Exception as e:
-            logger.warning(f"Failed to record message {event.sn}: {e!r}")
+            logger.exception(f"Failed to record message {event.sn}: {e!r}", exc_info=e)
 
 
 @plugin.listen(SendResponse, label="记录自身消息")
@@ -109,7 +118,7 @@ async def record_sent(event: SendResponse, _: SqlalchemyService):
                 )
                 await insert_message(db, record)
             except Exception as e:
-                logger.warning(f"Failed to record sent message {obj.id}: {e!r}")
+                logger.exception(f"Failed to record sent message {obj.id}: {e!r}", exc_info=e)
 
 
 @plugin.listen(MessageDeletedEvent, label="记录撤回")
@@ -126,4 +135,4 @@ async def record_recalled(event: MessageDeletedEvent, _: SqlalchemyService):
             )
             await mark_recalled(db, scope, event.message.id, user_id=event.user.id if event.user else None)
         except Exception as e:
-            logger.warning(f"Failed to record recalled message {event.message.id}: {e!r}")
+            logger.exception(f"Failed to record recalled message {event.message.id}: {e!r}", exc_info=e)

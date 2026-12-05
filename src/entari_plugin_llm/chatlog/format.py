@@ -85,4 +85,4 @@ def format_quote_blockquote(reply: Reply | None) -> str | None:
     content = content.replace("\n", "\n> ")
     if len(content) > 2000:
         content = content[:2000] + "…"
-    return f"> **{author_name}({author_id})**:\n> {content}"
+    return f"> {author_name}({author_id}):\n> {content}"

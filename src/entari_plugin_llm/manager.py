@@ -111,7 +111,7 @@ class LLMSessionManager:
             or session.user_name
             or ((event.user.nick or event.user.name) if event.user else None)
         )
-        author = f'<author id="{session.user_id}" name="{sender_name or session.user_id}({session.platform_id})"/>'
+        author = f'<author id="{session.platform_id}" name="{sender_name or session.user_id}"/>'
         text = f"{author} {text}"
         content: list[dict[str, Any]] = []
         if text:

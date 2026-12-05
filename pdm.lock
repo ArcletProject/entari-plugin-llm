@@ -5,7 +5,7 @@
 groups = ["default", "browser", "dev"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.0"
-content_hash = "sha256:47cf20d532bb1450d615b0ff545375dce8890840c4942cfa4550eb2c7068d833"
+content_hash = "sha256:8305c8431b6732c5f7326b34dfc0c225732c5a10f58f1c2723d3445d15f2aeee"
 
 [[metadata.targets]]
 requires_python = ">=3.11,<3.14"
@@ -2047,7 +2047,7 @@ files = [
 
 [[package]]
 name = "satori-python-adapter-qq"
-version = "0.6.2"
+version = "0.6.3"
 requires_python = "<4.0,>=3.10"
 summary = "Satori Protocol SDK for python, adapter for QQ"
 groups = ["dev"]
@@ -2057,8 +2057,8 @@ dependencies = [
     "satori-python<1.4.0,>=1.3.11",
 ]
 files = [
-    {file = "satori_python_adapter_qq-0.6.2-py3-none-any.whl", hash = "sha256:9f0fec6bbf88f593dafa244da405eb9aeb523fea9e123a0ad5c8052fa2d88970"},
-    {file = "satori_python_adapter_qq-0.6.2.tar.gz", hash = "sha256:fc066a7670309c0ec850351deaf994df6a4e63d04a90213d58418e287fc56dd2"},
+    {file = "satori_python_adapter_qq-0.6.3-py3-none-any.whl", hash = "sha256:e8b0abdd753c73dde4cb1cae81dc12927f3bba1e6be96b3352a745cc36168979"},
+    {file = "satori_python_adapter_qq-0.6.3.tar.gz", hash = "sha256:9d931f0ee3435fda41e7c4c1fe37ac60893ad5bf705ca73bc5427340c5ae5585"},
 ]
 
 [[package]]
@@ -2083,7 +2083,7 @@ files = [
 
 [[package]]
 name = "satori-python-core"
-version = "1.3.11"
+version = "1.3.11.post1"
 requires_python = "<4.0,>=3.10"
 summary = "Satori Protocol SDK for python, specify common part"
 groups = ["default", "browser", "dev"]
@@ -2092,8 +2092,8 @@ dependencies = [
     "typing-extensions>=4.7.0",
 ]
 files = [
-    {file = "satori_python_core-1.3.11-py3-none-any.whl", hash = "sha256:05e796df4b548667d9b12dcebb3b8f2bb8d3b6c43ef2a3fa7a066d931af32eab"},
-    {file = "satori_python_core-1.3.11.tar.gz", hash = "sha256:3a13537f80dae47cee4800642741a2947ccce1b471b6bb18fbbf88238f55a76b"},
+    {file = "satori_python_core-1.3.11.post1-py3-none-any.whl", hash = "sha256:dadffbe9020ce1663cc0fb2d81f3e8708efa3089d6e4f1de54310d20f620b165"},
+    {file = "satori_python_core-1.3.11.post1.tar.gz", hash = "sha256:a76cda04158c45d2cae31a4e151d9f08c337f370e6b439158082e8a5e09edab7"},
 ]
 
 [[package]]

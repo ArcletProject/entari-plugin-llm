@@ -49,8 +49,8 @@ async def run_conversation(
         return BLOCK
     if is_reply_me or is_notice_me:
         pass
-    elif random.random() < _conf.get_chance_of(session.session):
-        pass
+    #elif random.random() < _conf.get_chance_of(session.session):
+    #    pass
     else:
         return BLOCK
     content = session.session.elements

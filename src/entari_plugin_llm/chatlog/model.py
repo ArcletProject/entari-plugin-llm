@@ -19,7 +19,7 @@ class Message(Base):
         {"extend_existing": True},
     )
 
-    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
     time: Mapped[datetime]
     self_id: Mapped[str] = mapped_column(String(64), default="")
     platform: Mapped[str] = mapped_column(String(32))

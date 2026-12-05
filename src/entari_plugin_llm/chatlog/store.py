@@ -33,7 +33,7 @@ class IncomingMessage:
 
 
 async def insert_message(db: AsyncSession, record: IncomingMessage) -> int:   # add → flush → commit → 返回 id
-    async with db.begin():
+    async with db.begin_nested():
         message = Message(
             time=record.time,
             self_id=record.scope.self_id,
@@ -55,7 +55,7 @@ async def insert_message(db: AsyncSession, record: IncomingMessage) -> int:   # 
         return message.id
 
 
-async def find_platform_message(db, scope: Scope, platform_message_id: str, *, days: int = 7) -> Message | None:
+async def find_platform_message(db: AsyncSession, scope: Scope, platform_message_id: str, *, days: int = 7) -> Message | None:
     """查找 scope 内指定 platform_message_id 的消息，默认只查最近 days 天"""
     cutoff_time = utc_now_naive() - timedelta(days=days)
     stmt = select(Message).where(
@@ -72,7 +72,7 @@ async def find_platform_message(db, scope: Scope, platform_message_id: str, *, d
     return result.scalar_one_or_none()
 
 
-async def find_by_id(db, scope: Scope, db_id: int) -> Message | None:         # 包括 recalled 行
+async def find_by_id(db: AsyncSession, scope: Scope, db_id: int) -> Message | None:         # 包括 recalled 行
     """查找 scope 内指定 id 的消息"""
     stmt = select(Message).where(
         and_(
@@ -87,7 +87,7 @@ async def find_by_id(db, scope: Scope, db_id: int) -> Message | None:         # 
     return result.scalar_one_or_none()
 
 
-async def resolve_quote_id(db, scope: Scope, platform_message_id: str) -> int | None:
+async def resolve_quote_id(db: AsyncSession, scope: Scope, platform_message_id: str) -> int | None:
     """查找 scope 内指定 platform_message_id 的消息的 id，若不存在或被撤回则返回 None"""
     stmt = select(Message.id).where(
         and_(
@@ -103,7 +103,7 @@ async def resolve_quote_id(db, scope: Scope, platform_message_id: str) -> int | 
     return result.scalar_one_or_none()
 
 
-async def recent_messages(db, scope: Scope, *, limit: int = 20, minutes: int = 0, exclude_id: int | None = None) -> list[Message]:
+async def recent_messages(db: AsyncSession, scope: Scope, *, limit: int = 20, minutes: int = 0, exclude_id: int | None = None) -> list[Message]:
     """查找 scope 内最近的消息，按时间正序返回"""
     limit = max(1, min(limit, 30))
     cutoff_time = utc_now_naive() - timedelta(minutes=minutes) if minutes > 0 else None
@@ -125,7 +125,7 @@ async def recent_messages(db, scope: Scope, *, limit: int = 20, minutes: int = 0
     return list(reversed(messages))  # 按时间正序返回
 
 
-async def messages_around(db, scope: Scope, db_id: int, *, before: int = 10, after: int = 10) -> list[Message] | None:
+async def messages_around(db: AsyncSession, scope: Scope, db_id: int, *, before: int = 10, after: int = 10) -> list[Message] | None:
     """查找 scope 内指定 id 的消息及其邻居，按时间正序返回"""
     before = max(0, min(before, 20))
     after = max(0, min(after, 20))
@@ -162,10 +162,10 @@ async def messages_around(db, scope: Scope, db_id: int, *, before: int = 10, aft
     older_messages = list(reversed(older_result.scalars().all()))
     newer_messages = newer_result.scalars().all()
 
-    return older_messages + [anchor] + newer_messages
+    return [*older_messages, anchor, *newer_messages]
 
 
-async def mark_recalled(db, scope: Scope, platform_message_id: str, *, user_id: str | None = None) -> bool:
+async def mark_recalled(db: AsyncSession, scope: Scope, platform_message_id: str, *, user_id: str | None = None) -> bool:
     """标记 scope 内指定 platform_message_id 的消息为 recalled=True，默认只查最近 7 天；若给 user_id 则加入过滤"""
     utc_now = utc_now_naive()
     utc_limit = utc_now - timedelta(days=7)
