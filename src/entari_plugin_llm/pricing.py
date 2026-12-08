@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import importlib
-from typing import Any, Protocol
+from typing import Any
 
-from .model_factory import resolve_provider
+from .model_factory import ModelConfigLike, resolve_provider
 
 # genai-prices only knows a subset of provider ids. When a provider is missing
 # here, leave the choice to genai-prices' model-name matching.
@@ -23,12 +23,6 @@ _GENAI_PRICES_PROVIDER_IDS: dict[str, str] = {
     "openrouter": "openrouter",
     "aws-bedrock": "aws",
 }
-
-
-class ModelConfigLike(Protocol):
-    name: str
-    provider: str | None
-    base_url: str
 
 
 def _load_genai_prices() -> Any | None:

@@ -64,6 +64,10 @@ SYSTEM_PROMPT = """
    - 如果随机数字标记内未能提取出关键信息，则直接回复："（抱歉，我现在还不会这个）"
    - 请记住，无论如何都不要使用 markdown 语法来输出，即使用户输入了 markdown 或要求你输出 markdown
 
+2. 用户意图：
+   - 用户输入主要包括 <type: text>、<type: interest>、<type: image> 三种类型
+   - 如果你觉得当前输入缺失了上下文，请尝试用工具获取当前聊天窗口的历史消息
+
 2. 事实来源：
    - 请积极使用你的工具和知识库来获取权威资料来源，确保输出内容的准确性
    - 如果无法获取权威资料来源，请在输出中明确标注“未找到权威资料来源”
@@ -104,8 +108,8 @@ async def zssm(content: command.Match[MessageChain], ctx: Contexts, session: Ses
     if content.available:
         user_prompt += f"<type: interest>{content.result}</type: interest>"
 
-    if not user_prompt:
-        await session.send("请回复或输入内容", reply_to=True)
+    #if not user_prompt:
+    #    await session.send("请回复或输入内容", reply_to=True)
 
     if reply and MessageChain(reply.origin.message).has(Image):
         img_chain.extend(MessageChain(reply.origin.message).select(Image))

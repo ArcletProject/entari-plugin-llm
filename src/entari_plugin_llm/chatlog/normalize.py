@@ -1,8 +1,10 @@
 import re
 from collections.abc import Iterable
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 
 from satori.parser import Element
+
+from ..image_memory import image_description
 
 MAX_PLAIN_TEXT = 8000
 MAX_ELEMENTS_JSON = 64 * 1024
@@ -53,11 +55,14 @@ def normalize_elements(elements: Iterable[Element]) -> str:
                     result += "@全体成员"
                 else:
                     result += "@" + attrs.get("name", attrs.get("id", ""))
-            case "img" | "image" | "audio" | "video" | " file":
+            case "img" | "image" | "audio" | "video" | "file":
                 url = attrs.get("src") or attrs.get("url")
                 name = attrs.get("name") or attrs.get("title")
                 content = f":{name}" if name else ""
                 if url and not (url.startswith("file://") or url.startswith("data:") or url.startswith("base64:")):
+                    desc = image_description(url)
+                    if desc:
+                        content += f"#{desc}"
                     result += f"[{type_}{content}]({url})"
                 else:
                     result += f"[{type_}{content}]"
@@ -80,7 +85,6 @@ def normalize_elements(elements: Iterable[Element]) -> str:
     return sanitize_text(result, limit=MAX_PLAIN_TEXT)
 
 
-# 递归 `{type, attrs, children}`；attrs JSON-safe（非基础类型转 `str`）；跳过 `quote`；序列化超过 `MAX_ELEMENTS_JSON` 返回 `[]`
 def dump_elements(elements: Iterable[Element]) -> list[dict]:
     results = []
     for element in elements:
@@ -90,7 +94,9 @@ def dump_elements(elements: Iterable[Element]) -> list[dict]:
         results.append(
             {
                 "type": type_,
-                "attrs": {k: v if isinstance(v, (str, int, float, bool, type(None))) else str(v) for k, v in attrs.items()},
+                "attrs": {
+                    k: v if isinstance(v, (str, int, float, bool, type(None))) else str(v) for k, v in attrs.items()
+                },
                 "children": dump_elements(children),
             }
         )
@@ -113,9 +119,12 @@ def _clean_element(element: Element) -> Element:
         element.children = [_clean_element(child) for child in element.children]
     elif tag in ("img", "image", "audio", "video", "file"):
         url = element.attrs.get("src") or element.attrs.get("url")
-        if url and (url.startswith("file://") or url.startswith("data:") or url.startswith("base64:")):
-            element.attrs.pop("src", None)
-            element.attrs.pop("url", None)
+        if url:
+            if url.startswith("file://") or url.startswith("data:") or url.startswith("base64:"):
+                element.attrs.pop("src", None)
+                element.attrs.pop("url", None)
+            elif desc := image_description(url):
+                element.attrs["description"] = desc
     elif tag.endswith("json") or tag.endswith("xml") or tag.endswith("ark") or tag.endswith("card"):
         element.attrs.clear()
     return element

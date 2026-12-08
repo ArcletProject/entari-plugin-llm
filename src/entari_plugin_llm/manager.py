@@ -4,7 +4,7 @@ from dataclasses import asdict
 from typing import Any
 
 from agno.models.message import Message
-from arclet.entari import ChannelType, Image, MessageChain
+from arclet.entari import Image, MessageChain
 from arclet.letoderea import Contexts, waterfall
 from entari_plugin_user import UserSession  # entari: plugin
 from satori.parser import unescape
@@ -103,8 +103,6 @@ class LLMSessionManager:
 
         selected_model = llm_session.model or model or get_model_config(None, session.channel.id).name
         text = unescape(str(user_prompt))
-        if quote_text:
-            text = f"{quote_text}\n\n{text}"
         event = session.session.event
         sender_name = (
             (event.member.nick if event.member else None)
@@ -113,6 +111,8 @@ class LLMSessionManager:
         )
         author = f'<author id="{session.platform_id}" name="{sender_name or session.user_id}"/>'
         text = f"{author} {text}"
+        if quote_text:
+            text = f"{quote_text}\n\n{text}"
         content: list[dict[str, Any]] = []
         if text:
             content.append({"type": "text", "text": text})

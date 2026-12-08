@@ -38,9 +38,9 @@ from .sessions import resolve_session_owner as resolve_session_owner
 load_tools(_conf.tools)
 
 from .handlers import chat as chat
+from .handlers import chatlog as chatlog
 from .handlers import check as check
 from .handlers import command as command
-from .handlers import chatlog as chatlog
 from .handlers import maintenance as maintenance
 
 __all__ = [

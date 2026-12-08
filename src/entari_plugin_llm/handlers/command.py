@@ -212,7 +212,7 @@ async def main_chat(
             ctx=ctx,
             model=conf.name,
             new=new_opt.result,
-            quote_text=format_quote_blockquote(reply) if reply else None
+            quote_text=await format_quote_blockquote(session.session, reply) if reply else None,
         )
         if answer != "[END_OF_RESPONSE]":
             await LLMSessionManager.send_answer(session, answer, ctx)

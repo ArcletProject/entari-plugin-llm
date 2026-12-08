@@ -42,15 +42,15 @@ async def run_conversation(
     ctx: Contexts,
     reply: Reply | None = None,
     is_reply_me: bool = False,
-    is_notice_me: bool = False
+    is_notice_me: bool = False,
 ):
     """利用 LLM 进行对话"""
     if session.internal.event.sn in RECORD:
         return BLOCK
     if is_reply_me or is_notice_me:
         pass
-    #elif random.random() < _conf.get_chance_of(session.session):
-    #    pass
+    elif random.random() < _conf.get_chance_of(session.session):
+        pass
     else:
         return BLOCK
     content = session.session.elements
@@ -60,7 +60,7 @@ async def run_conversation(
             session=session,
             ctx=ctx,
             addressed=is_reply_me or is_notice_me,
-            quote_text=format_quote_blockquote(reply) if reply else None
+            quote_text=await format_quote_blockquote(session.session, reply) if reply else None,
         )
         await LLMSessionManager.send_answer(session, answer, ctx)
     except ModelNotFoundError as e:

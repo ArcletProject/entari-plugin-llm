@@ -1,38 +1,39 @@
 import html
 
 from arclet.entari import Session
-
 from entari_plugin_database import SqlalchemyService
+
 from entari_plugin_llm import register_tool
 from entari_plugin_llm.chatlog.format import format_history_chain
+from entari_plugin_llm.chatlog.store import find_platform_message, messages_around, recent_messages, scope_from_session
 from entari_plugin_llm.config import _conf
-from entari_plugin_llm.chatlog.store import Scope, find_platform_message, messages_around, recent_messages
 from entari_plugin_llm.log import logger
 
 
-def scope_from_session(session: Session) -> Scope:
-    return Scope(
-        self_id=session.account.self_id,
-        platform=session.account.platform,
-        adapter=session.account.adapter,
-        channel_id=session.channel.id
-    )
-
-
 @register_tool
-async def chat_history(session: Session, db: SqlalchemyService, message_id: int | None = None, minutes: int = 0, limit: int = 20, before: int = 10, after: int = 10, quote: bool = False) -> str:
+async def chat_history(
+    session: Session,
+    db: SqlalchemyService,
+    message_id: int | None = None,
+    minutes: int = 0,
+    limit: int = 20,
+    before: int = 10,
+    after: int = 10,
+    quote: bool = False,
+) -> str:
     """
     查询当前频道的聊天记录。
 
     - 用户问“刚才/之前聊了什么”“谁说过……”“这条引用的是什么”时用；
     - 普通对话不需要每轮调用；当前消息正文已经在输入里；
-    - 旁观场景判断是否需要语境时，如果 `chat_history` 可用，可以调用一次（如 `chat_history(limit=20)`；需要限定时间范围时再加 `minutes`）；不要为了判断而无条件调用，也不要每轮重复调用；
+    - 旁观场景判断是否需要语境时，如果 `chat_history` 可用，可以调用一次；
+    - 不要为了判断而无条件调用，也不要每轮重复调用；
     - `minutes` 是窗口模式：窗口里没有消息就返回空，这时改用 `limit` 版本；
-    - live 输入里的引用是 Markdown blockquote，不带 DB id；想知道“当前这条引用的原消息/前后文”时，用 `chat_history(quote=True)`，工具会从 `session` 解析当前消息并查它的引用目标；
+    - live 输入里的引用是 Markdown blockquote，不带 DB id；
+    - 想知道“当前这条引用的原消息/前后文”时，用 `chat_history(quote=True)`，工具会解析当前消息并查它的引用目标；
     - 工具返回的历史里，每条消息是 `<message id="123" ...>`；已知某个 DB id 时用 `message_id=123` 取它和前后文；
     - 不知道 id 时，先用 `minutes`/`limit` 取最近记录，再围绕感兴趣的行取前后文；
     - 不要为了“补全上下文”无条件调用；只在确实需要历史或判断旁观时调用，并受 `$call_limit` 限制；
-    - 工具只返回消息结构，不下载或解析图片、文件、链接和转发的内容。需要读这些内容时，直接基于当前消息或引用的内容处理，不要期待从历史行里取到正文。
 
     Args:
         session (Session): 当前会话对象。
@@ -59,15 +60,11 @@ async def chat_history(session: Session, db: SqlalchemyService, message_id: int 
     scope = scope_from_session(session)
     try:
         async with db.get_session(expire_on_commit=False) as sess:
-            current = await find_platform_message(
-                sess, scope, session.event.message.id
-            )
+            current = await find_platform_message(sess, scope, session.event.message.id)
             if message_id is not None:
-                rows = await messages_around(
-                    sess, scope, message_id, before=before, after=after
-                )
+                rows = await messages_around(sess, scope, message_id, before=before, after=after)
                 if rows is None:
-                    return f'<error>没有找到 #{message_id} 这条消息。</error>'
+                    return f"<error>没有找到 #{message_id} 这条消息。</error>"
                 return format_history_chain(rows, full_ids=frozenset({message_id}))
             if quote:
                 if current is None:
@@ -78,11 +75,9 @@ async def chat_history(session: Session, db: SqlalchemyService, message_id: int 
                 target_id = reply.get("db_id")
                 if not target_id:
                     return "<error>引用目标未记录。</error>"
-                rows = await messages_around(
-                    sess, scope, target_id, before=before, after=after
-                )
+                rows = await messages_around(sess, scope, target_id, before=before, after=after)
                 if rows is None:
-                    return f'<error>没有找到 #{target_id} 这条消息。</error>'
+                    return f"<error>没有找到 #{target_id} 这条消息。</error>"
                 return format_history_chain(rows, full_ids=frozenset({target_id}))
             rows = await recent_messages(
                 sess,
@@ -95,4 +90,4 @@ async def chat_history(session: Session, db: SqlalchemyService, message_id: int 
 
     except Exception as e:
         logger.exception("chat_history query failed")
-        return f'<error>查询聊天记录失败：{html.escape(str(e), quote=False)}</error>'
+        return f"<error>查询聊天记录失败：{html.escape(str(e), quote=False)}</error>"

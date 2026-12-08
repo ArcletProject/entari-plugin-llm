@@ -8,7 +8,6 @@ fallback for providers that have no native adapter (or whose SDK is missing).
 from __future__ import annotations
 
 import importlib
-import logging
 import os
 from dataclasses import dataclass, field, fields
 from typing import Any, Literal, Protocol
@@ -17,7 +16,7 @@ from urllib.parse import urlparse
 from agno.models.base import Model
 from agno.models.utils import MODEL_PROVIDER_CLASSES
 
-logger = logging.getLogger("entari_plugin_llm.model_factory")
+from .log import logger
 
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
@@ -807,9 +806,8 @@ def _drop_unsupported_params(
         return constructor, request_params
 
     logger.warning(
-        "Model %s does not support %s; the parameter(s) will be ignored.",
-        model_id,
-        ", ".join(f"`{name}`" for name in dropped),
+        f"Model {model_id} does not support {', '.join(f'`{name}`' for name in dropped)}; "
+        f"the parameter(s) will be ignored."
     )
     constructor = {key: value for key, value in constructor.items() if key not in _UNSUPPORTED_REASONING_PARAMS}
     if request_params:
@@ -853,7 +851,7 @@ def _connection_kwargs(
             client_params.setdefault("base_url", base_url)
             kwargs["client_params"] = client_params
         else:
-            logger.warning("Provider %s does not accept a custom base_url; ignoring %s.", spec.display, base_url)
+            logger.warning(f"Provider {spec.display} does not have a recognized base_url field; ignoring {base_url}.")
 
     return kwargs
 
@@ -947,10 +945,6 @@ def create_model(
         from ._litellm import is_litellm_available
 
         if is_litellm_available():
-            logger.warning(
-                "Native %s adapter is unavailable (%s); falling back to LiteLLM.",
-                spec.display,
-                error,
-            )
+            logger.warning(f"Native {spec.display} adapter is unavailable ({error}); falling back to LiteLLM. ")
             return _instantiate_litellm(spec, model_id, model_config, request_params)
         raise ModelBackendError(_missing_dependency_message(spec, error)) from error

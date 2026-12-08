@@ -1,31 +1,30 @@
-"""
-- `record_message`：`if not _conf.chatlog_enabled: return`；`if event.user.id == event.account.self_id: return`（bot 消息只从 `SendResponse` 写）；字段映射按规格 §5.2（`time = to_utc_naive(event.timestamp)` 缺失则 `utc_now_naive()`；`sender_name` 经 `clean_name` 的回退链 `member.nick → user.nick → user.name`）；`plain_text = normalize_elements(event.content)`，`elements = dump_elements(event.content)`；`reply` 由 `build_reply_snapshot(reply, db_id)`，其中 `db_id = await resolve_quote_id(db, scope, reply.quote.id)`；整个函数体 `try/except Exception` 后 `logger.warning`。
-- `record_sent`：规格 §5.3；`result` 为空时 debug 日志并返回；每个 `obj` 一行；`channel_id` 取 `event.session.channel.id` 或 `event.channel`。
-- `record_recalled`：规格 §5.5；调用 `mark_recalled`，`user_id` 取 `event.user.id`（如有）。
-- 所有监听器都用 `get_session(expire_on_commit=False)`。
-
- - `build_reply_snapshot(reply: Reply, db_id: int | None) -> dict | None`：`quote.id` 为空返回 `None`；快照字段同规格 §4.1（`quote_id, db_id, message_id, time, user_id, sender_name, is_self, plain_text, elements`），正文取 `reply.origin`（无则 `reply.quote.children` 去掉 `Quote`/`Author`）。
-  - `record_message(event: MessageCreatedEvent, reply: Reply | None = None, is_notice_me: bool = False, is_reply_me: bool = False)`，`@on(MessageCreatedEvent, priority=2, label="消息记录")`。
-  - `record_sent(event: SendResponse)`，`@on(SendResponse, label="记录自身消息")`。
-  - `record_recalled(event: MessageDeletedEvent)`，`@on(MessageDeletedEvent, label="记录撤回")`。
-
-"""
-from arclet.entari import Reply, plugin, MessageCreatedEvent
-from arclet.entari.event.base import MessageDeletedEvent
+from arclet.entari import MessageCreatedEvent, Reply, plugin
 from arclet.entari.event.api import SendResponse
-
+from arclet.entari.event.base import MessageDeletedEvent
 from entari_plugin_database import SqlalchemyService, get_session
 
-from entari_plugin_llm.chatlog.normalize import to_utc_naive, clean_name, normalize_elements, dump_elements, \
-    utc_now_naive
-from entari_plugin_llm.chatlog.store import IncomingMessage, Scope, insert_message, resolve_quote_id, mark_recalled
-from entari_plugin_llm.chatlog.model import Message
+from entari_plugin_llm.chatlog.normalize import (
+    clean_name,
+    dump_elements,
+    normalize_elements,
+    to_utc_naive,
+    utc_now_naive,
+)
+from entari_plugin_llm.chatlog.store import (
+    IncomingMessage,
+    Message,
+    Scope,
+    find_by_id,
+    insert_message,
+    mark_recalled,
+    resolve_quote_id,
+)
 
 from ..config import _conf
 from ..log import logger
 
 
-def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None) -> dict | None:
+def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None, reply_record: Message | None) -> dict | None:
     if not reply.quote.id:
         return None
     origin = reply.origin
@@ -33,15 +32,22 @@ def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None) -> di
     sender_name = (
         (origin.member.nick if origin.member else None)
         or ((origin.user.nick or origin.user.name) if origin.user else None)
+        or (reply_record.sender_name if reply_record else None)
     )
+    time = (
+        to_utc_naive(origin.created_at)
+        if origin and origin.created_at
+        else (reply_record.time if reply_record else None)
+    )
+    user_id = str(origin.user.id) if origin and origin.user else (reply_record.user_id if reply_record else None)
     snapshot = {
         "quote_id": reply.quote.id,
         "db_id": db_id,
         "message_id": origin.id,
-        "time": to_utc_naive(origin.created_at) if origin.created_at else None,
-        "user_id": origin.user.id if origin and origin.user else None,
+        "time": time.strftime("%Y-%m-%d %H:%M:%S.%f") if time else None,
+        "user_id": user_id,
         "sender_name": clean_name(sender_name) if sender_name else None,
-        "is_self": origin.user.id == account_id if origin and origin.user else False,
+        "is_self": user_id == account_id if user_id else False,
         "plain_text": normalize_elements(elem.raw() for elem in msg),
         "elements": dump_elements(elem.raw() for elem in msg),
     }
@@ -49,7 +55,13 @@ def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None) -> di
 
 
 @plugin.listen(MessageCreatedEvent, label="记录消息", priority=2)
-async def record_message(event: MessageCreatedEvent, _: SqlalchemyService, reply: Reply | None = None, is_notice_me: bool = False, is_reply_me: bool = False):
+async def record_message(
+    event: MessageCreatedEvent,
+    _: SqlalchemyService,
+    reply: Reply | None = None,
+    is_notice_me: bool = False,
+    is_reply_me: bool = False,
+):
     if not _conf.chatlog_enabled:
         return
     if event.user.id == event.account.self_id:
@@ -64,20 +76,28 @@ async def record_message(event: MessageCreatedEvent, _: SqlalchemyService, reply
                 channel_id=event.channel.id,
             )
             db_id = await resolve_quote_id(db, scope, reply.quote.id) if reply and reply.quote.id else None
+            reply_record = None
+            if db_id is not None and reply and reply.quote.id:
+                reply_record = await find_by_id(db, scope, db_id)
             content = [elem.raw() for elem in event.content]
-            sender_name = (
-                (event.member.nick if event.member else None)
-                or ((event.user.nick or event.user.name) if event.user else None)
+            sender_name = (event.member.nick if event.member else None) or (
+                (event.user.nick or event.user.name) if event.user else None
             )
+            msg_idx = ""
+            referrer = event.message.referrer or event.referrer
+            if referrer and "msg_scene" in referrer:
+                ext = {k: v for k, _, v in (i.partition("=") for i in referrer["msg_scene"]["ext"])}
+                msg_idx = ext.get("msg_idx", "")
             record = IncomingMessage(
                 time=to_utc_naive(event.timestamp) if event.timestamp else utc_now_naive(),
                 scope=scope,
                 user_id=event.user.id,
                 message_id=event.message.id,
+                message_referrer=msg_idx,
                 sender_name=clean_name(sender_name),
                 plain_text=normalize_elements(content),
                 elements=dump_elements(content),
-                reply=build_reply_snapshot(reply, event.account.self_id, db_id) if reply else None,
+                reply=build_reply_snapshot(reply, event.account.self_id, db_id, reply_record) if reply else None,
                 is_self=False,
                 is_notice_me=is_notice_me,
                 is_reply_me=is_reply_me,
@@ -108,6 +128,7 @@ async def record_sent(event: SendResponse, _: SqlalchemyService):
                     scope=scope,
                     user_id=event.account.self_id,
                     message_id=obj.id,
+                    message_referrer=(obj.referrer or {}).get("ref_idx", ""),
                     sender_name=clean_name(event.account.self_info.user.name or event.account.self_info.user.id),
                     plain_text=normalize_elements(content),
                     elements=dump_elements(content),
