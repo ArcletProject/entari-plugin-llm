@@ -5,10 +5,10 @@ from arclet.letoderea import BLOCK, Contexts
 from entari_plugin_user import UserSession  # entari: plugin
 from satori import At
 
-from .._jsondata import set_default_model
 from ..config import get_model_config, get_model_list
 from ..exception import ModelNotFoundError, NewSessionExistsError
 from ..manager import LLMSessionManager
+from ..state import set_default_model
 from ..utils import render_model_list, render_session_list, resolve_owner, resolve_session_owner, select_session
 
 metadata(

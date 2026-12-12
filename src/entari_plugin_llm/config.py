@@ -3,9 +3,9 @@ from typing import Any, Literal
 from arclet.entari import BasicConfModel, Session, plugin_config
 from arclet.entari.config import model_field
 
-from ._jsondata import get_default_model
 from .exception import ModelNotFoundError
 from .log import log
+from .state import get_default_model
 
 
 class SkillConfig(BasicConfModel):

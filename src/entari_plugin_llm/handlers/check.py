@@ -1,9 +1,9 @@
 from arclet.entari.event.lifespan import Ready
 from arclet.letoderea import on
 
-from .._jsondata import get_default_model, set_default_model
 from ..config import _conf
 from ..log import logger
+from ..state import get_default_model, set_default_model
 
 
 @on(Ready)

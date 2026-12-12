@@ -3,10 +3,10 @@ from collections.abc import Sequence
 from entari_plugin_user import UserSession, get_user  # entari: plugin
 from satori import At
 
-from ._jsondata import get_default_model
 from .config import _conf
 from .manager import LLMSessionManager
 from .sessions import SessionInfo, resolve_session_owner
+from .state import get_default_model
 
 
 def _parse_session_id(choice: str, rows: Sequence[SessionInfo]) -> str | None:
