@@ -1,14 +1,14 @@
 import random
 from collections import deque
 
-from arclet.entari import ChannelType, MessageChain, MessageCreatedEvent, Reply, metadata
+from arclet.entari import MessageChain, MessageCreatedEvent, Reply, metadata
 from arclet.entari.config import config_model_keys, config_model_validate
 from arclet.entari.event.api import SendResponse
 from arclet.entari.event.config import ConfigReload
 from arclet.letoderea import BLOCK, on
 from arclet.letoderea.context import Contexts
 from entari_plugin_user import UserSession  # entari: plugin
-from satori import Quote, Author, select
+from satori import Author, Quote, select
 
 from ..config import Config, _conf
 from ..exception import ModelNotFoundError
@@ -82,7 +82,8 @@ async def run_conversation(
         )
         await LLMSessionManager.send_answer(session, answer, ctx)
     except ModelNotFoundError as e:
-        await session.send(MessageChain(str(e)))
+        if is_reply_me or is_notice_me:
+            await session.send(MessageChain(str(e)))
     return BLOCK
 
 

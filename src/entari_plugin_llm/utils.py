@@ -3,8 +3,7 @@ from collections.abc import Sequence
 from entari_plugin_user import UserSession, get_user  # entari: plugin
 from satori import At
 
-from ._jsondata import get_default_model
-from .config import _conf
+from .config import available_models, current_model, global_model
 from .manager import LLMSessionManager
 from .sessions import SessionInfo, resolve_session_owner
 
@@ -32,16 +31,18 @@ def render_session_list(rows: Sequence[SessionInfo]) -> str:
     return "\n".join(lines)
 
 
-def render_model_list(current_model: str | None = None, channel: str = "$default") -> str:
-    default_model = get_default_model(channel)
-    lines = [f"模型列表（共 {len(_conf.models)} 个）"]
-    for model in _conf.models:
+def render_model_list() -> str:
+    selected = current_model()
+    default_model = global_model()
+    models = available_models()
+    lines = [f"模型列表（共 {len(models)} 个）"]
+    for model in models:
         alias = f" ({model.alias})" if model.alias else ""
         line = f"- {model.name}{alias}"
-        if current_model and current_model == model.name:
+        if selected == model.name:
             line += " [当前]"
-        elif default_model and default_model == model.name:
-            line += " [默认]"
+        if default_model == model.name:
+            line += " [全局]"
         lines.append(line)
     return "\n".join(lines)
 

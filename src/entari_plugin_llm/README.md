@@ -86,6 +86,7 @@ entari_plugin_llm:
 
     - name: deepseek-chat
       provider: deepseek
+      authority: 3
       api_key: ${DEEPSEEK_API_KEY}
 
     - name: kimi-k2
@@ -126,6 +127,36 @@ entari_plugin_llm:
       provider: ollama
       base_url: http://localhost:11434
 ```
+
+### 模型权限
+
+`models[].authority` 是查看和使用模型所需的最低等级，取值为 1–5，默认 1。等级取自 `entari-plugin-permission` 的 `authority` Track；用户尚未加入该 Track 时，使用 `entari-plugin-user` 的 `user.authority`。满足等级或获得单独授权即可使用模型及其别名。
+
+- `llm switch -l` 只列出本人可用的模型和别名，标注 `[当前]` 和 `[全局]`。
+- `llm switch <模型>` 保存个人选择，按 Entari 用户 ID 跨频道生效。`llm -m <模型> <内容>` 也会更新个人选择。
+- `llm switch <模型> -g`（或 `--global`）修改全局默认，不覆盖个人选择。全局模型必须为 `authority: 1`，单独授权或高等级用户也不能突破此限制。
+- 个人模型未设置、已移除或不再可用时，使用全局默认。启动和重载时，若全局默认无效，则选择第一个等级为 1 的模型；没有符合条件的模型时清空全局默认，用户需自行选择有权使用的模型。
+- 未提供用户上下文的 `llm.generate` 和 `llm.vision` 按等级 1 处理。其他插件代用户调用时，可在 `async with model_access(session):` 中执行，`model_access` 从 `entari_plugin_llm` 导入，`session` 为 `UserSession`。
+
+`group_authority` 按 permission 中已有的角色组 ID 设置模型访问等级（1–5），不是聊天群 ID。个人等级与直接、间接继承的角色组等级取最高值，在群聊和私聊均生效，不修改用户在其他插件中的等级。
+
+```yaml
+entari_plugin_llm:
+  group_authority:
+    "group:vip": 3
+    "group:staff": 4
+```
+
+例如，已有 `group:vip` 时，可用 `permission user @用户 inherit group:vip` 让用户继承该组。撤销继承后，下次访问会重新计算等级。角色组等级不会改变全局模型必须为 1 级的限制。
+
+每个模型注册权限点 `llm.model.<模型原名>`，使用配置中的 `name` 而非 `alias`。例如，有权限管理该资源的管理员可以为低于 3 级的用户单独授予或撤销 `deepseek-chat` 的使用权：
+
+```text
+permission user @用户 set llm.model.deepseek-chat true
+permission user @用户 set llm.model.deepseek-chat false
+```
+
+撤销单独授权不会降低用户等级。等级本身达标时仍可使用该模型。
 
 ### provider 解析顺序
 
@@ -192,7 +223,7 @@ entari_plugin_llm:
 
 ### 群聊会话
 
-在群聊（`ChannelType.TEXT`）中，会话所有者是 `平台:频道ID` 而不是单个用户，因此同一频道的所有成员共享同一个会话、同一个模型设置和同一份历史。私聊仍然按用户隔离。
+在群聊（`ChannelType.TEXT`）中，会话所有者是 `平台:频道ID`。同一频道的所有成员共享会话和历史，但模型选择和权限按发送者独立计算。私聊仍然按用户隔离。
 
 ```yaml
 entari_plugin_llm:
@@ -222,7 +253,7 @@ entari_plugin_llm:
 - 记忆按会话所有者隔离：私聊按用户，群聊按 `平台:频道ID`——也就是**同一个群共享一份记忆**。
 - `auto` 模式每轮会多一次后台 LLM 调用用于抽取记忆；群聊消息多时建议给 `memory.model` 配一个便宜的小模型。
 - 注入时只取最近 `max_memories` 条，数据库中的记忆不会被删除。
-- 会话清理在启动时执行一次，之后每 6 小时检查一次；删除过期会话时同步清理当前会话指针和模型设置。
+- 会话清理在启动时执行一次，之后每 6 小时检查一次；删除过期会话时同步清理会话指针和会话模型记录，不删除个人模型偏好。
 - `strip_history_media` 只处理历史消息；当前消息的图片仍会正常传给视觉模型。历史图片第一次被清理时会永久替换为文字，避免下一轮再次下载过期链接。如果模型之前通过视觉工具识别过这张图，会用 `[历史图片: 描述]` 代替占位文字（描述缓存在 `.entari/data/entari_plugin_llm/image_descriptions.json`，最多保留 500 条）。
 - `silent_reply` 只对“没有被 @ / 没有回复机器人”的触发生效（例如按概率插话）；明确叫到机器人时仍然必须回复。
 

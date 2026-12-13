@@ -1,11 +1,12 @@
+from dataclasses import replace
 from typing import Any, Literal
 
 from arclet.entari import BasicConfModel, Session, plugin_config
 from arclet.entari.config import model_field
 
-from ._jsondata import get_default_model
+from ._jsondata import get_default_model, get_user_model
+from .access import model_access_context
 from .exception import ModelNotFoundError
-from .log import log
 
 
 class SkillConfig(BasicConfModel):
@@ -62,8 +63,12 @@ class ScopedModel(BasicConfModel):
     """该模型启用的技能。None 表示继承全局配置，空列表表示显式关闭"""
     extra: dict[str, Any] = model_field(default_factory=dict)
     """传递给 LLM API 调用的额外参数"""
+    authority: int = 1
+    """查看和使用该模型所需的最低权限等级（1–5）。"""
 
     def __post_init__(self):
+        if type(self.authority) is not int or not 1 <= self.authority <= 5:
+            raise ValueError("model authority must be an integer between 1 and 5")
         self.skills = _coerce_skill_refs(self.skills)
 
 
@@ -102,6 +107,8 @@ class Config(BasicConfModel, extra="allow"):
     """全局启用的技能。模型未单独配置 skills 时继承此列表"""
     models: list[ScopedModel] = model_field(default_factory=list)
     """配置模型及其各自设置的列表"""
+    group_authority: dict[str, int] = model_field(default_factory=dict)
+    """permission 角色组 ID（如 group:vip）对应的模型访问等级，取值 1–5。"""
     tools: dict[str, dict[str, Any]] = model_field(default_factory=dict)
     """工具"""
     history_limit: int | None = None
@@ -159,6 +166,9 @@ class Config(BasicConfModel, extra="allow"):
         self.tools = loaded_tools
 
     def __post_init__(self):
+        for role_id, authority in self.group_authority.items():
+            if type(authority) is not int or not 1 <= authority <= 5:
+                raise ValueError(f"group_authority[{role_id!r}] must be an integer between 1 and 5")
         if self.group_context_limit < 0:
             raise ValueError("group_context_limit must be a non-negative integer")
         if self.memory.max_memories < 0:
@@ -184,41 +194,44 @@ class Config(BasicConfModel, extra="allow"):
 _conf = plugin_config(Config)
 
 
-def get_model_config(model_name: str | None = None, channel: str = "$default") -> ScopedModel:
-    if model_name is None:
-        if not _conf.models:
-            raise ModelNotFoundError("No models configured.")
+def available_models() -> list[ScopedModel]:
+    access = model_access_context.get()
+    return [m for m in _conf.models if m.authority <= access.authority or m.name in access.grants]
 
-        model_name = get_default_model(channel)
-        model = next((m for m in _conf.models if m.name == model_name or m.alias == model_name), None)
-    else:
-        model = next((m for m in _conf.models if m.name == model_name or m.alias == model_name), None)
-        if not model:
-            log("warning", f"Model {model_name} not found in config. Using default model instead.")
-            model_name = get_default_model(channel)
-            model = next((m for m in _conf.models if m.name == model_name or m.alias == model_name), None)
 
-    if model:
-        model_cp = ScopedModel(
-            name=model.name,
-            alias=model.alias,
-            provider=model.provider,
-            vision=model.vision,
-            api_key=model.api_key,
-            base_url=model.base_url,
-            prompt=model.prompt,
-            skills=model.skills,
-            extra=model.extra,
-        )
-        if not model.api_key and _conf.api_key:
-            model_cp.api_key = _conf.api_key
-        if model.base_url == "https://api.openai.com/v1" and _conf.base_url != "https://api.openai.com/v1":
-            model_cp.base_url = _conf.base_url
-        if not model.prompt and _conf.prompt:
-            model_cp.prompt = _conf.prompt
-        return model_cp
-    raise ModelNotFoundError(f"Model {model_name} not found in config.")
+def global_model() -> str | None:
+    public = [m for m in _conf.models if m.authority == 1]
+    if not public:
+        return None
+    saved = get_default_model()
+    return next((m.name for m in public if saved and saved in (m.name, m.alias)), public[0].name)
+
+
+def current_model() -> str | None:
+    user_id = model_access_context.get().user_id
+    if user_id is not None:
+        preferred = get_user_model(user_id)
+        if preferred and any(m.name == preferred for m in available_models()):
+            return preferred
+    return global_model()
+
+
+def get_model_config(model_name: str | None = None) -> ScopedModel:
+    if not _conf.models:
+        raise ModelNotFoundError("No models configured.")
+
+    name = model_name if model_name is not None else current_model()
+    model = next((m for m in available_models() if name and name in (m.name, m.alias)), None)
+    if model is None:
+        raise ModelNotFoundError("模型不可用或权限不足，请使用 llm switch -l 查看可用模型。")
+
+    return replace(
+        model,
+        api_key=model.api_key or _conf.api_key,
+        base_url=_conf.base_url if model.base_url == "https://api.openai.com/v1" else model.base_url,
+        prompt=model.prompt or _conf.prompt,
+    )
 
 
 def get_model_list() -> set[str]:
-    return {m.name for m in _conf.models} | {m.alias for m in _conf.models if m.alias}
+    return {name for model in available_models() for name in (model.name, model.alias) if name}

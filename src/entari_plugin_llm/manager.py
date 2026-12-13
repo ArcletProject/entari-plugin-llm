@@ -9,6 +9,8 @@ from arclet.letoderea import Contexts, waterfall
 from entari_plugin_user import UserSession  # entari: plugin
 from satori.parser import unescape
 
+from ._jsondata import set_user_model
+from .access import model_access
 from .capabilities import supports_vision
 from .config import _conf, get_model_config
 from .context import group_context
@@ -26,10 +28,11 @@ def _current_message_id(session: UserSession) -> str | None:
 
 class LLMSessionManager:
     @classmethod
-    async def create_new_session(cls, user_id: int | str, model: str | None = None) -> SessionInfo:
-        async with session_locks.acquire(owner_lock_key(user_id)):
-            selected_model = model or get_model_config().name
-            return await llm.session_store.create(user_id, selected_model)
+    async def create_new_session(cls, session: UserSession) -> SessionInfo:
+        owner = resolve_session_owner(session)
+        async with session_locks.acquire(owner_lock_key(owner)), model_access(session):
+            selected_model = get_model_config()
+            return await llm.session_store.create(owner, selected_model.name)
 
     @classmethod
     async def switch(cls, user_id: int | str, session_id: str) -> bool:
@@ -46,11 +49,6 @@ class LLMSessionManager:
         async with session_locks.acquire(owner_lock_key(user_id)):
             session = await llm.session_store.current(user_id)
             return asdict(session) if session is not None else None
-
-    @classmethod
-    async def select_model(cls, user_id: int | str, model: str) -> bool:
-        async with session_locks.acquire(owner_lock_key(user_id)):
-            return await llm.session_store.set_model(user_id, model)
 
     @classmethod
     async def list_sessions(cls, user_id: int | str) -> list[SessionInfo]:
@@ -76,7 +74,7 @@ class LLMSessionManager:
         addressed: bool = True,
     ) -> str | None:
         owner = resolve_session_owner(session)
-        async with session_locks.acquire(owner_lock_key(owner)):
+        async with session_locks.acquire(owner_lock_key(owner)), model_access(session):
             return await cls._chat_locked(
                 user_prompt,
                 session=session,
@@ -99,12 +97,13 @@ class LLMSessionManager:
         owner: int | str,
         addressed: bool,
     ) -> str | None:
+        selected_model = get_model_config(model)
         llm_session = None if new else await llm.session_store.current(owner)
         if llm_session is None:
-            selected_model = model or get_model_config(None, session.channel.id).name
-            llm_session = await llm.session_store.create(owner, selected_model)
+            llm_session = await llm.session_store.create(owner, selected_model.name)
+        if model is not None:
+            set_user_model(session.user_id, selected_model.name)
 
-        selected_model = llm_session.model or model or get_model_config(None, session.channel.id).name
         text = unescape(str(user_prompt))
         if session.channel_type == ChannelType.TEXT:
             event = session.session.event
@@ -132,7 +131,7 @@ class LLMSessionManager:
         content: list[dict[str, Any]] = []
         if text:
             content.append({"type": "text", "text": text})
-        if user_prompt.has(Image) and supports_vision(get_model_config(selected_model)):
+        if user_prompt.has(Image) and supports_vision(selected_model):
             for image in list(user_prompt.select(Image)):
                 content.append({"type": "image_url", "image_url": {"url": image.src}})
         logger.debug("LLM content: {}", content)
@@ -151,7 +150,7 @@ class LLMSessionManager:
             [user_message],
             variables,
             llm_session=llm_session,
-            model=selected_model,
+            model=selected_model.name,
             session=session.internal,
             ctx=ctx,
             extra_instructions=list(collect_event.instructions),
