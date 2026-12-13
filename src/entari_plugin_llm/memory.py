@@ -7,7 +7,7 @@ from typing import Any
 from agno.db.sqlite import AsyncSqliteDb
 from agno.memory.manager import MemoryManager
 
-from .config import MemoryConfig, get_model_config
+from .config import MemoryConfig, get_model_config, get_model_list
 from .model_factory import create_model
 
 
@@ -39,7 +39,7 @@ class LimitedMemoryManager(MemoryManager):
 
 
 def build_memory_manager(db: AsyncSqliteDb | None, config: MemoryConfig) -> LimitedMemoryManager | None:
-    if not config.enabled:
+    if not config.enabled or (config.model and config.model not in get_model_list()):
         return None
 
     model = create_model(get_model_config(config.model)) if config.model else None

@@ -24,6 +24,7 @@ metadata(
 )
 declare_static()
 
+from .access import model_access as model_access
 from .capabilities import supports_vision as supports_vision
 from .config import get_model_config as get_model_config
 from .event import LLMResponseEvent as LLMResponseEvent
@@ -37,9 +38,9 @@ from .sessions import resolve_session_owner as resolve_session_owner
 
 load_tools(_conf.tools)
 
+from .handlers import channel_context as channel_context
 from .handlers import chat as chat
 from .handlers import check as check
-from .handlers import channel_context as channel_context
 from .handlers import command as command
 from .handlers import maintenance as maintenance
 
@@ -56,6 +57,7 @@ __all__ = [
     "collect_vars",
     "supports_vision",
     "get_model_config",
+    "model_access",
     "resolve_session_owner",
     "SessionInfo",
     "SessionLocks",

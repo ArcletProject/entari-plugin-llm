@@ -5,7 +5,7 @@
 groups = ["default", "browser", "dev"]
 strategy = ["inherit_metadata"]
 lock_version = "4.5.0"
-content_hash = "sha256:47cf20d532bb1450d615b0ff545375dce8890840c4942cfa4550eb2c7068d833"
+content_hash = "sha256:32ad3f67b4a26d509269c1d42c3814467cbc72fc5fde4e070eaa4be8bbdd326e"
 
 [[metadata.targets]]
 requires_python = ">=3.11,<3.14"
@@ -286,6 +286,18 @@ dependencies = [
 files = [
     {file = "arclet_alconna_tools-0.7.12-py3-none-any.whl", hash = "sha256:5ac1d8c2bb72add69fb6d26d2ab6813aa98accdb94192696fb1ee6c32cf671fe"},
     {file = "arclet_alconna_tools-0.7.12.tar.gz", hash = "sha256:1039c2baafc3aeceabe996821cb4b3c9816f88166e36fbe9588c0ccb1341da58"},
+]
+
+[[package]]
+name = "arclet-cithun"
+version = "1.4.0"
+requires_python = ">=3.10"
+summary = "A permission system modeled on the file permission system under Unix."
+groups = ["default"]
+marker = "python_version >= \"3.11\" and python_version < \"3.14\""
+files = [
+    {file = "arclet_cithun-1.4.0-py3-none-any.whl", hash = "sha256:b555c804d7b067e63c4fab90ff744be8a1d471569a0f265c9c3b4d39df333db2"},
+    {file = "arclet_cithun-1.4.0.tar.gz", hash = "sha256:8cafb4591c798f05906ce8827eaf19661bc3e2dae4d754db89c1351ab6fea275"},
 ]
 
 [[package]]
@@ -587,23 +599,41 @@ files = [
 
 [[package]]
 name = "entari-plugin-database"
-version = "0.3.4"
-requires_python = ">=3.10"
+version = "0.4.2"
+requires_python = ">=3.11"
 summary = "Entari plugin for SQLAlchemy ORM"
 groups = ["default"]
 marker = "python_version >= \"3.11\" and python_version < \"3.14\""
 dependencies = [
     "aiosqlite>=0.21.0",
     "alembic>=1.16.5",
-    "arclet-entari>=0.18.5",
+    "arclet-entari>=0.19.0",
     "arclet-letoderea>=0.19.5",
-    "graia-amnesia>=0.11.4",
-    "sqlalchemy>=2.0.42",
+    "graia-amnesia>=0.11.6",
+    "sqlalchemy[asyncio]>=2.0.42",
     "tarina<0.8.0,>=0.7.1",
 ]
 files = [
-    {file = "entari_plugin_database-0.3.4-py3-none-any.whl", hash = "sha256:bfa3348b1958561dd232fb6f2c167d9541c728192c8f12e21a4bd425f5dbb40d"},
-    {file = "entari_plugin_database-0.3.4.tar.gz", hash = "sha256:b817abdd1b79549977b6ef89c72d016320ee09bef9bd3337c5d09ebfae6cc97a"},
+    {file = "entari_plugin_database-0.4.2-py3-none-any.whl", hash = "sha256:a409e36f48bcd2ed7e0f48c6b5997286fab63106ee809e76d0bcb597add2f632"},
+    {file = "entari_plugin_database-0.4.2.tar.gz", hash = "sha256:d1c5b3e0a86fd1a4d022a303063ff9e9778e7140f8982bcff2a550b243222a94"},
+]
+
+[[package]]
+name = "entari-plugin-permission"
+version = "0.2.0"
+requires_python = ">=3.11"
+summary = "Permission system for Entari based on Cithun"
+groups = ["default"]
+marker = "python_version >= \"3.11\" and python_version < \"3.14\""
+dependencies = [
+    "arclet-cithun<1.5.0,>=1.4.0",
+    "arclet-entari>=0.19.0",
+    "entari-plugin-database>=0.4.1",
+    "entari-plugin-user>=0.1.6",
+]
+files = [
+    {file = "entari_plugin_permission-0.2.0-py3-none-any.whl", hash = "sha256:fc1e9b7e3a3e7c5a41308a6f66a13d0794a7cff363428c9c461b6093b69d949e"},
+    {file = "entari_plugin_permission-0.2.0.tar.gz", hash = "sha256:8ed31e50224d8434b2b7db655f74e7fe886bf441264848a282bf2ec1038f376a"},
 ]
 
 [[package]]
@@ -750,7 +780,7 @@ files = [
 
 [[package]]
 name = "graia-amnesia"
-version = "0.11.5"
+version = "0.11.6"
 requires_python = "<4.0,>=3.10"
 summary = "a collection of shared components for graia"
 groups = ["default", "browser", "dev"]
@@ -760,28 +790,28 @@ dependencies = [
     "typing-extensions>=4.0.0",
 ]
 files = [
-    {file = "graia_amnesia-0.11.5-py3-none-any.whl", hash = "sha256:454e58ac34a08d256a83b98bee44eaa64378d5438572914ebf15a00b25f7e67f"},
-    {file = "graia_amnesia-0.11.5.tar.gz", hash = "sha256:5cb3ff867205e1ee40dbb71499eb55a1d1475a642d77abddd732b2feb30d8350"},
+    {file = "graia_amnesia-0.11.6-py3-none-any.whl", hash = "sha256:af678c15f21e8a5e209fd7925af6366ac340d1e7cddee17abd40eef37eafb2a8"},
+    {file = "graia_amnesia-0.11.6.tar.gz", hash = "sha256:56969bdcdc29b96a76a253d4330f57e9e4cf120eac3b4661ec1eb09862b522b7"},
 ]
 
 [[package]]
 name = "graia-amnesia"
-version = "0.11.5"
+version = "0.11.6"
 extras = ["uvicorn"]
 requires_python = "<4.0,>=3.10"
 summary = "a collection of shared components for graia"
 groups = ["dev"]
 marker = "python_version >= \"3.11\" and python_version < \"3.14\""
 dependencies = [
-    "graia-amnesia==0.11.5",
+    "graia-amnesia==0.11.6",
     "uvicorn>=0.35.0",
     "uvloop>=0.18.0; sys_platform != \"win32\"",
     "websockets>=15.0.1",
     "winloop>=0.3.0; sys_platform == \"win32\"",
 ]
 files = [
-    {file = "graia_amnesia-0.11.5-py3-none-any.whl", hash = "sha256:454e58ac34a08d256a83b98bee44eaa64378d5438572914ebf15a00b25f7e67f"},
-    {file = "graia_amnesia-0.11.5.tar.gz", hash = "sha256:5cb3ff867205e1ee40dbb71499eb55a1d1475a642d77abddd732b2feb30d8350"},
+    {file = "graia_amnesia-0.11.6-py3-none-any.whl", hash = "sha256:af678c15f21e8a5e209fd7925af6366ac340d1e7cddee17abd40eef37eafb2a8"},
+    {file = "graia_amnesia-0.11.6.tar.gz", hash = "sha256:56969bdcdc29b96a76a253d4330f57e9e4cf120eac3b4661ec1eb09862b522b7"},
 ]
 
 [[package]]

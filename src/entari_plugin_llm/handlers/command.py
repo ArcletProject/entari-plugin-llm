@@ -5,8 +5,9 @@ from arclet.letoderea import BLOCK, Contexts
 from entari_plugin_user import UserSession  # entari: plugin
 from satori import At
 
-from .._jsondata import set_default_model
-from ..config import get_model_config, get_model_list
+from .._jsondata import set_default_model, set_user_model
+from ..access import model_access
+from ..config import current_model, get_model_config, get_model_list
 from ..exception import ModelNotFoundError, NewSessionExistsError
 from ..manager import LLMSessionManager
 from ..utils import render_model_list, render_session_list, resolve_owner, resolve_session_owner, select_session
@@ -34,7 +35,7 @@ llm_alc = Alconna(
         help_text="创建新会话",
     ),
     Subcommand("new", dest="new_cmd", help_text="创建新会话"),
-    Subcommand("switch", Args["session_id?#会话ID", str], help_text="切换会话"),
+    Subcommand("resume", Args["session_id?#会话ID", str], help_text="切换会话"),
     Subcommand("delete", Args["session_id?#会话ID", str], help_text="删除会话"),
     Subcommand(
         "session",
@@ -43,10 +44,11 @@ llm_alc = Alconna(
         help_text="查看当前会话信息",
     ),
     Subcommand(
-        "model",
+        "switch",
         Args["model?#模型名称", str],
         Option("-l|--list", help_text="查看模型列表"),
-        help_text="查看当前模型信息, 或者切换会话使用的模型",
+        Option("-g|--global", dest="global_opt", action=store_true, default=False, help_text="切换全局默认模型"),
+        help_text="查看或切换个人模型",
     ),
 )
 
@@ -58,8 +60,8 @@ llm_disp = command.mount(llm_alc, skip_for_unmatch=False)
 @llm_disp.assign("new_cmd")
 async def _(session: UserSession):
     try:
-        new_session = await LLMSessionManager.create_new_session(resolve_session_owner(session))
-    except NewSessionExistsError as e:
+        new_session = await LLMSessionManager.create_new_session(session)
+    except (NewSessionExistsError, ModelNotFoundError) as e:
         await session.send(str(e))
         return BLOCK
 
@@ -67,7 +69,7 @@ async def _(session: UserSession):
     return BLOCK
 
 
-@llm_disp.assign("switch")
+@llm_disp.assign("resume")
 async def _(session: UserSession, session_id: command.Match[str]):
     if not session_id.available:
         selected = await select_session(session)
@@ -95,8 +97,12 @@ async def _(session: UserSession, session_id: command.Match[str]):
     if deleted:
         rows = await LLMSessionManager.list_sessions(owner)
         if not rows:
-            await LLMSessionManager.create_new_session(owner)
-            await session.send("删除成功，已自动创建新会话")
+            try:
+                await LLMSessionManager.create_new_session(session)
+            except ModelNotFoundError as e:
+                await session.send(f"删除成功。{e}")
+            else:
+                await session.send("删除成功，已自动创建新会话")
         elif info and info["session_id"] == session_id.result:
             switched = await LLMSessionManager.switch(owner, rows[0].session_id)
             await session.send("删除成功，已切换到最近的会话" if switched else "删除成功，但未找到对应会话")
@@ -131,12 +137,14 @@ async def _(session: UserSession, user_id: command.Match[str | At]):
     created_at = info["created_at"].strftime("%Y-%m-%d %H:%M:%S")
     total_cost = info.get("total_cost")
     cost_line = f"累计费用: ${total_cost:.6f}" if total_cost is not None else "累计费用: 未统计"
+    async with model_access(session):
+        model = current_model() or "不可用"
     await session.send(
         "\n".join(
             [
                 f"会话ID: {info['session_id']}",
                 f"话题: {info['topic']}",
-                f"使用模型: {info['model']}",
+                f"使用模型: {model}",
                 f"消息数: {info['message_count']}",
                 f"累计 Token: {info['total_tokens']}",
                 cost_line,
@@ -147,35 +155,28 @@ async def _(session: UserSession, user_id: command.Match[str | At]):
     return BLOCK
 
 
-@llm_disp.assign("model.list")
-async def _(session: UserSession):
-    info = await LLMSessionManager.get_current_session_info(resolve_session_owner(session))
-    current_model = info["model"] if info else None
-    await session.send(render_model_list(current_model, session.channel.id))
-    return BLOCK
-
-
-@llm_disp.assign("model", priority=20)
-async def _(session: UserSession, model: command.Match[str]):
-    owner = resolve_session_owner(session)
-    if model.available:
-        if model.result not in get_model_list():
-            info = await LLMSessionManager.get_current_session_info(owner)
-            current_model = info["model"] if info else None
-            await session.send(render_model_list(current_model, session.channel.id))
+@llm_disp.assign("switch", priority=20)
+async def switch_model(
+    session: UserSession,
+    model: command.Match[str],
+    list_opt: command.Query = command.Query("switch.list"),
+    global_opt: command.Query[bool] = command.Query("switch.global_opt.value"),
+):
+    async with model_access(session):
+        if list_opt.available or not model.available or model.result not in get_model_list():
+            await session.send(render_model_list())
             return BLOCK
 
-        conf = get_model_config(model.result, session.channel.id)
-        set_default_model(conf.name, session.channel.id)
-
-        if await LLMSessionManager.select_model(owner, conf.name):
-            await session.send(f"已切换当前会话使用的模型为: {model.result}")
+        conf = get_model_config(model.result)
+        if global_opt.result:
+            if conf.authority != 1:
+                await session.send("全局默认模型的权限等级必须为 1")
+                return BLOCK
+            set_default_model(conf.name)
+            await session.send(f"已切换全局默认模型为: {conf.name}")
         else:
-            await session.send(f"已切换默认模型为: {model.result}")
-        return BLOCK
-    info = await LLMSessionManager.get_current_session_info(owner)
-    current_model = info["model"] if info else None
-    await session.send(render_model_list(current_model, session.channel.id))
+            set_user_model(session.user_id, conf.name)
+            await session.send(f"已切换个人模型为: {conf.name}")
     return BLOCK
 
 
@@ -203,14 +204,11 @@ async def main_chat(
         user_prompt = resp
 
     try:
-        conf = get_model_config(model.result if model.available else None, session.channel.id)
-        if model.available:
-            set_default_model(conf.name, session.channel.id)
         answer = await LLMSessionManager.chat(
             user_prompt,
             session=session,
             ctx=ctx,
-            model=conf.name,
+            model=model.result if model.available else None,
             new=new_opt.result,
         )
         if answer != "[END_OF_RESPONSE]":

@@ -124,13 +124,6 @@ class AgnoSessionStore:
         set_current_session(user_id, session_id, session.created_at or int(time.time()))
         return True
 
-    async def set_model(self, user_id: int | str, model: str) -> bool:
-        session = await self.current(user_id)
-        if session is None:
-            return False
-        set_session_model(session.session_id, model)
-        return True
-
     async def delete(self, user_id: int | str, session_id: str) -> bool:
         pointer = get_current_session(user_id)
         is_current = pointer is not None and pointer.session_id == session_id
