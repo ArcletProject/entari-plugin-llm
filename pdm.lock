@@ -4,7 +4,7 @@
 [metadata]
 groups = ["default", "browser", "dev"]
 strategy = ["inherit_metadata"]
-lock_version = "4.5.0"
+lock_version = "4.6.0"
 content_hash = "sha256:e6f3507b16aa4b7705ed74ea729ec9615981c71171527db1146f7eb84a123973"
 
 [[metadata.targets]]
@@ -2047,7 +2047,7 @@ files = [
 
 [[package]]
 name = "satori-python-adapter-qq"
-version = "0.6.3"
+version = "0.6.4"
 requires_python = "<4.0,>=3.10"
 summary = "Satori Protocol SDK for python, adapter for QQ"
 groups = ["dev"]
@@ -2057,8 +2057,8 @@ dependencies = [
     "satori-python<1.4.0,>=1.3.11",
 ]
 files = [
-    {file = "satori_python_adapter_qq-0.6.3-py3-none-any.whl", hash = "sha256:e8b0abdd753c73dde4cb1cae81dc12927f3bba1e6be96b3352a745cc36168979"},
-    {file = "satori_python_adapter_qq-0.6.3.tar.gz", hash = "sha256:9d931f0ee3435fda41e7c4c1fe37ac60893ad5bf705ca73bc5427340c5ae5585"},
+    {file = "satori_python_adapter_qq-0.6.4-py3-none-any.whl", hash = "sha256:69ee2ebffe82e2ed0c1ffb4248f00ab4cc45796041d8546d2ade124413444bd7"},
+    {file = "satori_python_adapter_qq-0.6.4.tar.gz", hash = "sha256:943a42ac5317fcd0d49d6ba54f31410fc0eac2f1eb3a2c16723720250fcd9686"},
 ]
 
 [[package]]
