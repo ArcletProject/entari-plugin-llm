@@ -32,7 +32,7 @@ from docstring_parser import DocstringParam, parse
 from tarina import Empty
 
 from .config import _conf
-from .event import JSON_TYPE, LLMToolEvent, tools_pub
+from .event.base import JSON_TYPE, LLMToolEvent, tools_pub
 from .log import logger
 from .runtime import ToolExecutors
 

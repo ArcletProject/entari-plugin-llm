@@ -6,7 +6,7 @@ from arclet.entari.const import ITEM_ACCOUNT, ITEM_SESSION
 from arclet.letoderea import Contexts, Result, define, provide
 from arclet.letoderea.provider import get_providers
 
-from .sessions import SessionInfo
+from ..sessions import SessionInfo
 
 
 @dataclass

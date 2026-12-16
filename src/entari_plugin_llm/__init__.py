@@ -27,7 +27,7 @@ declare_static()
 from .capabilities import supports_vision as supports_vision
 from .config import get_model_config as get_model_config
 from .event import LLMResponseEvent as LLMResponseEvent
-from .event import collect_vars as collect_vars
+from .event.base import collect_vars as collect_vars
 from .locks import SessionLocks as SessionLocks
 from .locks import owner_lock_key as owner_lock_key
 from .response import GenericResponse as GenericResponse
