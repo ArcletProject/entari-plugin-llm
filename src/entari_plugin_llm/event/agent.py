@@ -54,7 +54,7 @@ class AgentEvent(Generic[TEA]):
 for event_type, event_cls in RUN_EVENT_TYPE_REGISTRY.items():
     if event_type == "CustomEvent":
         continue
-    validator = lambda event: event.type == event_type and isinstance(event.raw, event_cls)
+    validator = lambda event, _et=event_type, _cls=event_cls: event.type == _et and isinstance(event.raw, _cls)
     pub = define(AgentEvent, name=f"llm/agent/{snake_case(event_type)}", validator=validator)
     pub.providers.append(provide(event_cls, call="$agent_event"))
     globals()[event_type] = pub

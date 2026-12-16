@@ -6,7 +6,7 @@ from typing import Any, Literal, TypeVar, cast, overload
 from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb
 from agno.models.message import Message
-from agno.run.agent import RunErrorEvent, RunOutput, RunOutputEvent
+from agno.run.agent import RunContentEvent, RunErrorEvent, RunEvent, RunOutput, RunOutputEvent
 from agno.run.base import RunStatus
 from arclet.entari import Session, add_service, local_data
 from arclet.letoderea import Contexts
@@ -15,6 +15,7 @@ from launart.status import Phase
 
 from .capabilities import supports_vision
 from .config import ScopedModel, _conf, get_model_config
+from .event.agent import AgentEvent, dispatch_agent_event
 from .history import strip_history_media
 from .image_memory import remember_image
 from .memory import build_memory_manager
@@ -28,6 +29,10 @@ from .tools import get_agno_tools
 
 TOutput = TypeVar("TOutput")
 OutputType = Literal["json_object"] | type[Any] | dict[str, Any]
+
+
+class _RunAborted(Exception):
+    pass
 
 
 class LLMService(Service):
@@ -250,17 +255,82 @@ class LLMService(Service):
             agent_kwargs["pre_hooks"] = [strip_history_media]
 
         agent = Agent(**agent_kwargs)
+        run_stream = self._stream_agent(
+            agent, message, executors, llm_session, session, ctx, model_config, dispatch_content=stream
+        )
         if stream:
-            return GenericResponse.from_stream(
-                self._stream_agent(agent, message, executors, llm_session, session, ctx, model_config)
-            )
+            result: GenericResponse[Any]
 
-        response = await agent.arun(message)
-        while await self._should_continue(response, executors, llm_session, session, ctx, model_config):
-            response = await agent.acontinue_run(run_response=response, requirements=response.requirements)
+            async def stream_events() -> AsyncIterator[RunOutputEvent | RunOutput]:
+                try:
+                    async for event in run_stream:
+                        yield event
+                except _RunAborted:
+                    result.stopped = True
+
+            result = GenericResponse.from_stream(stream_events())
+            return result
+
+        response: RunOutput | None = None
+        try:
+            async for event in run_stream:
+                if isinstance(event, RunOutput):
+                    response = event
+        except _RunAborted:
+            return GenericResponse(stopped=True)
+        if response is None:
+            raise RuntimeError("Agno stream ended without a run output")
         return GenericResponse.from_run_output(
             response, structured=output is not None, stopped=response.is_paused or response.is_cancelled
         )
+
+    async def _consume_run(
+        self,
+        stream: AsyncGenerator[RunOutputEvent | RunOutput, None],
+        *,
+        session: Session | None,
+        llm_session: SessionInfo | None,
+        model_config: ScopedModel,
+        dispatch_content: bool,
+    ) -> AsyncGenerator[RunOutputEvent | RunOutput, None]:
+        content_override: Any = None
+        has_content_override = False
+        async with aclosing(stream):
+            async for item in stream:
+                if isinstance(item, RunOutput):
+                    if has_content_override:
+                        item.content = content_override
+                    yield item
+                    continue
+
+                if isinstance(item, RunContentEvent) and not dispatch_content:
+                    yield item
+                    continue
+
+                event = AgentEvent(
+                    type=RunEvent(item.event),
+                    raw=item,
+                    session=session,
+                    llm_session=llm_session,
+                    model_config=model_config,
+                    content=getattr(item, "content", None),
+                )
+                dispatched = await dispatch_agent_event(event)
+                if dispatched is False:
+                    raise _RunAborted
+
+                dispatched_event = dispatched if isinstance(dispatched, AgentEvent) else event
+                raw_content = getattr(dispatched_event.raw, "content", None)
+                if dispatched_event.type is RunEvent.output_model_response_completed:
+                    if dispatched_event.content != getattr(item, "content", None):
+                        dispatched_event.raw.content = dispatched_event.content
+                        content_override = dispatched_event.content
+                        has_content_override = True
+                    elif raw_content != getattr(item, "content", None):
+                        content_override = raw_content
+                        has_content_override = True
+
+                yield dispatched_event.raw
 
     async def _should_continue(
         self,
@@ -325,10 +395,19 @@ class LLMService(Service):
         session: Session | None,
         ctx: Contexts | None,
         model_config: ScopedModel,
+        *,
+        dispatch_content: bool,
     ) -> AsyncIterator[RunOutputEvent | RunOutput]:
         stream = cast(
             AsyncGenerator[RunOutputEvent | RunOutput, None],
-            agent.arun(message, stream=True, yield_run_output=True),
+            agent.arun(message, stream=True, stream_events=True, yield_run_output=True),
+        )
+        stream = self._consume_run(
+            stream,
+            session=session,
+            llm_session=llm_session,
+            model_config=model_config,
+            dispatch_content=dispatch_content,
         )
         while True:
             response: RunOutput | None = None
@@ -353,8 +432,19 @@ class LLMService(Service):
             stream = cast(
                 AsyncGenerator[RunOutputEvent | RunOutput, None],
                 agent.acontinue_run(
-                    run_response=response, requirements=response.requirements, stream=True, yield_run_output=True
+                    run_response=response,
+                    requirements=response.requirements,
+                    stream=True,
+                    stream_events=True,
+                    yield_run_output=True,
                 ),
+            )
+            stream = self._consume_run(
+                stream,
+                session=session,
+                llm_session=llm_session,
+                model_config=model_config,
+                dispatch_content=dispatch_content,
             )
 
     async def vision(
