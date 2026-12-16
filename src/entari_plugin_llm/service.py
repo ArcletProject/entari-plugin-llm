@@ -205,7 +205,8 @@ class LLMService(Service):
                 f"- **{key}**: {value!r}" for key, value in variables.items()
             )
             instructions = f"{instructions}\n\n{variable_instructions}" if instructions else variable_instructions
-
+        if instructions is not None:
+            instructions += "\n\n" + _conf.bystander_prompt
         instructions, agent_skills = apply_skills(instructions, resolve_selections(model_config, _conf.skills))
 
         model_request_params = request_params or None

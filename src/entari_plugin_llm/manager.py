@@ -4,24 +4,18 @@ from dataclasses import asdict
 from typing import Any
 
 from agno.models.message import Message
-from arclet.entari import ChannelType, Image, MessageChain
+from arclet.entari import Image, MessageChain
 from arclet.letoderea import Contexts, waterfall
 from entari_plugin_user import UserSession  # entari: plugin
 from satori.parser import unescape
 
 from .capabilities import supports_vision
 from .config import _conf, get_model_config
-from .context import group_context
 from .event import LLMCollectVariableEvent, LLMResponseEvent
 from .locks import owner_lock_key, session_locks
 from .log import logger
 from .service import llm
 from .sessions import SessionInfo, resolve_session_owner
-
-
-def _current_message_id(session: UserSession) -> str | None:
-    message = getattr(session.internal.event, "message", None)
-    return message.id if message is not None else None
 
 
 class LLMSessionManager:
@@ -74,6 +68,7 @@ class LLMSessionManager:
         model: str | None = None,
         new: bool = False,
         addressed: bool = True,
+        quote_text: str | None = None,
     ) -> str | None:
         owner = resolve_session_owner(session)
         async with session_locks.acquire(owner_lock_key(owner)):
@@ -85,6 +80,7 @@ class LLMSessionManager:
                 new=new,
                 owner=owner,
                 addressed=addressed,
+                quote_text=quote_text,
             )
 
     @classmethod
@@ -98,6 +94,7 @@ class LLMSessionManager:
         new: bool,
         owner: int | str,
         addressed: bool,
+        quote_text: str | None = None,
     ) -> str | None:
         llm_session = None if new else await llm.session_store.current(owner)
         if llm_session is None:
@@ -106,29 +103,16 @@ class LLMSessionManager:
 
         selected_model = llm_session.model or model or get_model_config(None, session.channel.id).name
         text = unescape(str(user_prompt))
-        if session.channel_type == ChannelType.TEXT:
-            event = session.session.event
-            sender_name = (
-                (event.member.nick if event.member else None)
-                or session.user_name
-                or ((event.user.nick or event.user.name) if event.user else None)
-            )
-            sender = str(session.user_id) if not sender_name else f"{sender_name}({session.user_id})"
-            text = f"sender {sender}: {text}"
-            context = group_context.consume(
-                str(owner),
-                current_id=_current_message_id(session),
-                limit=_conf.group_context_limit,
-            )
-            if addressed:
-                text = f"{context}\n\n[当前消息]\n{text}" if context else text
-            else:
-                notice = (
-                    "[当前消息不是对你发的。你应该作为一位旁观者来选择是否参与对话。如果你判断这条消息不需要你回应，"
-                    "请调用 no_reply 工具结束本轮，不要发送任何内容。]"
-                )
-                text = f"{context}\n\n{notice}\n{text}" if context else f"{notice}\n{text}"
-
+        event = session.session.event
+        sender_name = (
+            (event.member.nick if event.member else None)
+            or session.user_name
+            or ((event.user.nick or event.user.name) if event.user else None)
+        )
+        author = f'<author id="{session.platform_id}" name="{sender_name or session.user_id}"/>'
+        text = f"{author} {text}"
+        if quote_text:
+            text = f"{quote_text}\n\n{text}"
         content: list[dict[str, Any]] = []
         if text:
             content.append({"type": "text", "text": text})

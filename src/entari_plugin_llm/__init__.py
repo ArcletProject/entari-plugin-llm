@@ -14,7 +14,7 @@ metadata(
         {"name": "RF-Tar-Railt", "email": "rf_tar_railt@qq.com"},
         {"name": "KomoriDev", "email": "mute231010@gmail.com"},
     ],
-    version="0.5.0rc4",
+    version="0.5.0rc5",
     description="一个通用的 LLM 工具箱插件，提供了丰富的工具和模型配置选项，支持多种 LLM 模型。",
     urls={
         "homepage": "https://github.com/ArcletProject/entari-plugin-llm",
@@ -38,8 +38,8 @@ from .sessions import resolve_session_owner as resolve_session_owner
 load_tools(_conf.tools)
 
 from .handlers import chat as chat
+from .handlers import chatlog as chatlog
 from .handlers import check as check
-from .handlers import channel_context as channel_context
 from .handlers import command as command
 from .handlers import maintenance as maintenance
 
@@ -47,8 +47,8 @@ __all__ = [
     "llm",
     "chat",
     "check",
-    "channel_context",
     "command",
+    "chatlog",
     "register_tool",
     "LLMCollectVariableEvent",
     "LLMToolEvent",

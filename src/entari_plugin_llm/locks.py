@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 
@@ -19,7 +19,7 @@ class SessionLocks:
         self._guard = asyncio.Lock()
 
     @asynccontextmanager
-    async def acquire(self, key: str) -> AsyncIterator[None]:
+    async def acquire(self, key: str) -> AsyncGenerator[None]:
         async with self._guard:
             lock = self._locks.get(key)
             if lock is None:
