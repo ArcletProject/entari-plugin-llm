@@ -6,6 +6,7 @@ wraps each registered tool so Agno can invoke it, while the Entari event machine
 handles DI and lifecycle.
 """
 
+import asyncio
 import importlib
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
@@ -32,9 +33,8 @@ from docstring_parser import DocstringParam, parse
 from tarina import Empty
 
 from .config import _conf
-from .event.base import JSON_TYPE, LLMToolEvent, tools_pub
+from .event.base import JSON_TYPE, LLMToolEvent, tools_pub, ToolExecutor, ToolExecutors, ToolArgProviderFactory
 from .log import logger
-from .runtime import ToolExecutors
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ agno_tool_types: dict[str, type[Toolkit]] = {}
 _configured_tool_plugins: set[str] = set()
 
 
-def make_call_guard(path: str, call_limit: int | None) -> Callable[[], None] | None:
+def call_guard(path: str, call_limit: int | None) -> Callable[[], None] | None:
     if call_limit is None:
         return None
     count = 0
@@ -66,10 +66,34 @@ def make_call_guard(path: str, call_limit: int | None) -> Callable[[], None] | N
     return guard
 
 
-def prepare_agno_functions(functions: Iterable[Function], guard: Callable[[], None] | None) -> None:
+def call_guard_async(path: str, call_limit: int | None) -> Callable[[], Awaitable[None]] | None:
+    if call_limit is None:
+        return None
+    count = 0
+    lock = asyncio.Lock()
+
+    async def guard():
+        nonlocal count
+        async with lock:
+            if count >= call_limit:
+                raise AgentRunException(f"Tool {path} reached its call limit ({call_limit}); use the existing results")
+            count += 1
+
+    return guard
+
+
+def prepare_agno_functions(functions: Iterable[Function], path: str, call_limit: int | None) -> None:
+    guard = call_guard(path, call_limit)
+    guard1 = call_guard_async(path, call_limit)
+
     def before_call(fc):
         if guard is not None:
             guard()
+        logger.debug(f"Calling tool: {fc.function.name} with args: {fc.arguments or {}}")
+
+    async def before_call_async(fc):
+        if guard1 is not None:
+            await guard1()
         logger.debug(f"Calling tool: {fc.function.name} with args: {fc.arguments or {}}")
 
     def wrap(previous):
@@ -84,7 +108,7 @@ def prepare_agno_functions(functions: Iterable[Function], guard: Callable[[], No
         if inspect.iscoroutinefunction(previous):
 
             async def async_hook(agent=None, team=None, run_context=None, fc=None):
-                before_call(fc)
+                await before_call_async(fc)
                 return await previous(**arguments(agent, team, run_context, fc))
 
             return async_hook
@@ -201,7 +225,9 @@ class _ToolPropagator(Propagator):
 
         entry_docs = "\n".join(lines)
         parameters = process_jsonschema(
-            subscriber.__name__, [p for p in subscriber.params if not p.providers], parsed.params
+            subscriber.__name__,
+            [p for p in subscriber.params if not p.providers or (len(p.providers) == 1 and isinstance(p.providers[0], ToolArgProviderFactory._ToolArgProvider))],
+            parsed.params
         )
 
         tool_config = {
@@ -343,18 +369,17 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             tool_owners[function.name] = path
 
         functions = {id(fn): fn for fn in (*toolkit.functions.values(), *toolkit.async_functions.values())}.values()
-        guard = make_call_guard(path, config.get("$call_limit"))
 
-        prepare_agno_functions(functions, guard)
+        prepare_agno_functions(functions, path, config.get("$call_limit"))
         tools.append(toolkit)
 
     guards = {}
     for path, config in _conf.tools.items():
         if not path.startswith(("$", "agno.")):
             plg = plugin.find_plugin(path)
-            guards[plg.id if plg else path] = make_call_guard(path, config.get("$call_limit"))
+            guards[plg.id if plg else path] = (path, config.get("$call_limit"))
 
-    executors: dict[str, tuple[Callable, Function]] = {}
+    executors: ToolExecutors = {}
     for registered in available_functions.values():
         if registered.owner is not None and not registered.owner.is_available:
             continue
@@ -369,15 +394,24 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             raise ValueError(f"Tool name {name!r} conflicts between {tool_owners[name]} and {registered.plugin_id}")
 
         tool_owners[name] = registered.plugin_id
-        fn = registered.function.model_copy()
-        guard = guards.get(registered.plugin_id)
+        if guards.get(registered.plugin_id):
+            path, call_limit = guards[registered.plugin_id]
+            guard = call_guard_async(path, call_limit)
+            if guard is not None:
+                registered.subscriber.propagate(guard, prepend=True, priority=10)
 
-        async def execute(context, tool_args, sub=registered.subscriber, check=guard, tool_name=name):
-            if check is not None:
-                check()
+        async def execute(context, tool_args, sub=registered.subscriber, tool_name=name):
             logger.debug(f"Calling tool: {tool_name} with args: {tool_args}")
             return await sub.handle(context, inner=True)
 
-        executors[name] = (execute, fn)
+        fn = registered.function.model_copy()
+        executors[name] = ToolExecutor(
+            execute=execute,
+            function=fn,
+            source="entari",
+            plugin_id=registered.plugin_id,
+            toolkit=None,
+            ptc=False,
+        )
         tools.append(fn)
     return tools, executors

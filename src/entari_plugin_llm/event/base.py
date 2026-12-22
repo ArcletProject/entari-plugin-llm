@@ -1,10 +1,13 @@
+from collections.abc import Callable, Awaitable
 from dataclasses import dataclass, field
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, Literal
 
+from agno.tools import Function
 from arclet.entari import MessageChain, MessageCreatedEvent, Session
 from arclet.entari.const import ITEM_ACCOUNT, ITEM_SESSION
-from arclet.letoderea import Contexts, Result, define, provide
+from arclet.letoderea import Contexts, Result, Provider, ProviderFactory, define, provide, Param
 from arclet.letoderea.provider import get_providers
+from tarina import generic_isinstance
 
 from ..sessions import SessionInfo
 
@@ -77,9 +80,69 @@ async def response_gather(event: LLMResponseEvent, context: Contexts):
 
 
 @dataclass
+class ToolExecutor:
+    execute: Callable[[Contexts, dict[str, Any]], Awaitable[Any]]
+    function: Function
+    source: Literal["entari", "agno", "ptc"]
+    ptc: bool = False
+    ptc_control: bool = False
+    plugin_id: str | None = None
+    toolkit: str | None = None
+
+
+ToolExecutors: TypeAlias = dict[str, ToolExecutor]
+
+
+class ToolArgProviderFactory(ProviderFactory):
+    class _ToolArgProvider(Provider[Any]):
+        priority = 40
+
+        def __init__(self, name: str, anno: Any):
+            super().__init__()
+            self.name = name
+            self.anno = anno
+
+        async def __call__(self, context: Contexts):
+            if "$tool_args" not in context:
+                return
+            args = context["$tool_args"]
+            if self.name not in args:
+                return
+            value = args[self.name]
+            if generic_isinstance(value, self.anno):
+                return value
+
+    def validate(self, param: Param):
+        if param.providers:
+            return
+        return self._ToolArgProvider(param.name, param.annotation)
+
+
+@dataclass
 class LLMToolEvent:
     session: Session | None
     llm_session: SessionInfo | None
+    target: str = "$all"
+    args: dict[str, Any] | None = None
+    executors: ToolExecutors | None = None
+
+    providers = [
+        provide(SessionInfo, call="$llm_session"),
+        provide(ToolExecutors, call="$tool_executors"),
+        *get_providers(MessageCreatedEvent),
+        ToolArgProviderFactory(),
+    ]
+
+    async def gather(self, context: Contexts):
+        if self.session:
+            context[ITEM_ACCOUNT] = self.session.account
+            context[ITEM_SESSION] = self.session
+        if self.llm_session:
+            context["$llm_session"] = self.llm_session
+        context["$tool_target"] = self.target
+        context["$tool_args"] = self.args
+        if self.executors is not None:
+            context["$tool_executors"] = self.executors
 
     def check_result(self, value: Any) -> Result[JSON_TYPE] | None:
         if isinstance(value, (str, int, float, bool, type(None), list, dict)):
@@ -87,14 +150,3 @@ class LLMToolEvent:
 
 
 tools_pub = define(LLMToolEvent, name="tools_pub")
-tools_pub.providers.append(provide(SessionInfo, call="$llm_session"))
-tools_pub.providers.extend(get_providers(MessageCreatedEvent))
-
-
-@tools_pub.gather
-async def tools_gather(event: LLMToolEvent, context: Contexts):
-    if event.session:
-        context[ITEM_ACCOUNT] = event.session.account
-        context[ITEM_SESSION] = event.session
-    if event.llm_session:
-        context["$llm_session"] = event.llm_session

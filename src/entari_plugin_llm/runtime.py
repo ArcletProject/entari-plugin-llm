@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
 from typing import Any
 
 from agno.exceptions import AgentRunException
 from agno.run.agent import RunOutput
 from agno.run.requirement import RunRequirement
-from agno.tools import Function
 from arclet.entari import Session
 from arclet.letoderea.context import Contexts, generate_contexts
-from arclet.letoderea.exceptions import ExitState, _ExitException
+from arclet.letoderea.exceptions import InnerHandlerException, ExitState, _ExitException
 
-from .event import LLMToolEvent
+from .event import LLMToolEvent, ToolExecutors
+from .event.base import JSON_VALUE
 from .sessions import SessionInfo
-
-ToolExecutors = dict[str, tuple[Callable, Function]]
 
 
 async def run_llm_tools(
@@ -33,8 +30,9 @@ async def run_llm_tools(
     requirements: list[RunRequirement] = [
         requirement for requirement in response.active_requirements if requirement.needs_external_execution
     ]
+    public_executors = {name: item for name, item in executors.items() if not item.ptc_control}
 
-    async def execute_one(requirement: RunRequirement, context: Contexts) -> None:
+    async def execute_one(requirement: RunRequirement) -> None:
         execution = requirement.tool_execution
         if not execution:
             requirement.set_external_execution_result("No tool execution found")
@@ -46,40 +44,57 @@ async def run_llm_tools(
             return
 
         tool_args = execution.tool_args or {}
-        context.update(tool_args)
-        execute, function = executors[tool_name]
+        event = LLMToolEvent(
+            session=session,
+            llm_session=llm_session,
+            target=tool_name,
+            args=tool_args,
+            executors=public_executors,
+        )
+        req_ctx = await generate_contexts(event, inherit_ctx=ctx)
         try:
-            result = await execute(context, tool_args)
+            result = await executors[tool_name].execute(req_ctx, tool_args)
             requirement.set_external_execution_result(_serialize_result(result))
         except Exception as error:
             requirement.set_external_execution_result(
                 json.dumps({"ok": False, "error": repr(error)}, ensure_ascii=False)
             )
 
-        if function.stop_after_tool_call:
+        if executors[tool_name].function.stop_after_tool_call:
             stops.append(requirement)
 
-    tool_context = await generate_contexts(
-        LLMToolEvent(session=session, llm_session=llm_session),
-        inherit_ctx=ctx,
-    )
-    await asyncio.gather(*(execute_one(requirement, tool_context.copy()) for requirement in requirements))
+    await asyncio.gather(*(execute_one(requirement) for requirement in requirements))
     return not stops
 
 
-def _serialize_result(result: Any) -> str:
+def normalize_result(result: Any) -> tuple[bool, JSON_VALUE]:
+    if isinstance(result, (str, int, float, bool, type(None))):
+        return True, result
     if isinstance(result, ExitState):
         data = "已结束对话" if result is ExitState.stop else "Tool requested to stop the agent run"
-        return json.dumps({"ok": True, "data": data}, ensure_ascii=False)
+        return True, data
     if isinstance(result, _ExitException):
         if result.args[1]:
-            return json.dumps(
-                {"ok": False, "error": f"Tool requested to stop the agent run with message: {result.args[1]}"},
-                ensure_ascii=False,
-            )
-        return json.dumps({"ok": True, "data": result.args[0] if result.args else None}, ensure_ascii=False)
-    if isinstance(result, AgentRunException):
-        return json.dumps({"ok": False, "error": f"AgentRunException: {result}"}, ensure_ascii=False)
-    if isinstance(result, (str, int, float, bool, list, dict, type(None))):
-        return json.dumps({"ok": True, "data": result}, ensure_ascii=False)
-    return json.dumps({"ok": True, "data": str(result)}, ensure_ascii=False)
+            return False, f"Tool requested to stop the agent run with message: {result.args[1]}"
+        return True, result.args[0] if result.args else None
+    if isinstance(result, Exception):
+        if isinstance(result, AgentRunException):
+            return False, f"AgentRunException: {result}"
+        if isinstance(result, InnerHandlerException):
+            e = result.args[0]
+            if isinstance(e, AgentRunException):
+                return False, f"AgentRunException: {e}"
+            result = e
+        return False, f"Exception: {result}"
+    if isinstance(result, list):
+        return True, [normalize_result(item)[1] for item in result]
+    if isinstance(result, dict):
+        return True, {key: normalize_result(value)[1] for key, value in result.items()}
+    return True, str(result)
+
+
+def _serialize_result(result: Any) -> str:
+    ok, normalized_result = normalize_result(result)
+    if ok:
+        return json.dumps({"ok": True, "data": normalized_result}, ensure_ascii=False)
+    return json.dumps({"ok": False, "error": normalized_result}, ensure_ascii=False)
