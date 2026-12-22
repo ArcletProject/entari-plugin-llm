@@ -187,7 +187,7 @@ def process_jsonschema(name: str, params: list[CompileParam], param_docs: list[D
 
 class _ToolPropagator(Propagator):
     def __init__(self, tool_config: dict):
-        self.tool_config = tool_config
+        self.tool_config = {k: v for k, v in tool_config.items() if not k.startswith("$")}
 
     def validate(self, subscriber: Subscriber) -> bool:
         doc = inspect.cleandoc(subscriber.__doc__ or "")

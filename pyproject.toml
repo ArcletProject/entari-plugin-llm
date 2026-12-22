@@ -58,6 +58,11 @@ litellm = [
     "litellm>=1.103.2",
     "mcp>=2.2.0,<3",
 ]
+# Optional Pyeryx integration for LLM function call routing. This is only
+# needed if you want to use Pyeryx as a routing layer for LLM function calls
+ptc = [
+    "pyeryx>=0.17.1",
+]
 
 [dependency-groups]
 dev = [
