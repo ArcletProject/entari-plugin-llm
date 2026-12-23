@@ -21,13 +21,13 @@ from .image_memory import remember_image
 from .memory import build_memory_manager
 from .model_factory import create_model
 from .pricing import resolve_metrics_cost
+from .ptc.bridge import PTCBridgeImpl
+from .ptc.session_runtime import PTCRuntime, get_ptc_runtime, set_ptc_runtime
 from .response import GenericResponse
 from .runtime import ToolExecutors, run_llm_tools
 from .sessions import AgnoSessionStore, SessionInfo
 from .skills import apply_skills, resolve_selections
 from .tools import get_agno_tools
-from .ptc.session_runtime import PTCRuntime, set_ptc_runtime, get_ptc_runtime
-from .ptc.bridge import PTCBridgeImpl
 
 TOutput = TypeVar("TOutput")
 OutputType = Literal["json_object"] | type[Any] | dict[str, Any]
@@ -488,7 +488,7 @@ class LLMService(Service):
             # 主动补齐（幂等）。
             await self._db._create_all_tables()
             self._sessions = AgnoSessionStore(self._db, self.id)
-            if _conf.ptc.enabled:
+            if _conf.ptc.code_execution_enabled:
                 rtm = PTCRuntime(_conf.ptc, PTCBridgeImpl(_conf.ptc))
                 set_ptc_runtime(rtm)
                 await rtm.start()

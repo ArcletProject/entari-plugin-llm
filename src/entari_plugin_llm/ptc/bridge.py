@@ -3,17 +3,15 @@ import json
 from typing import Any
 
 from agno.exceptions import AgentRunException
-from arclet.letoderea.exceptions import _ExitException, ExitState, InnerHandlerException
+from arclet.entari.session import ITERATOR_METHODS
+from arclet.letoderea import ExceptionEvent, on, post
+from arclet.letoderea.exceptions import ExitState, InnerHandlerException, _ExitException
 from satori.client import ApiProtocol
 
-from arclet.letoderea import post, ExceptionEvent, on
-from arclet.entari.session import ITERATOR_METHODS
-
 from ..config import PTCConfig
-from ..event.base import JSON_TYPE, LLMToolEvent, JSON_VALUE
+from ..event.base import JSON_TYPE, JSON_VALUE, LLMToolEvent
+from .naming import build_tool_signature, safe_name
 from .sandbox import ExecutionGuard
-from .naming import safe_name, build_tool_signature
-
 
 STATIC_METHODS = frozenset(
     {
@@ -37,10 +35,16 @@ class PTCBridgeImpl:
     def __init__(self, config: PTCConfig) -> None:
         self.config = config
 
-    async def handle_tool_call(self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]) -> JSON_TYPE:
+    async def handle_tool_call(
+        self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
+    ) -> JSON_TYPE:
         executors = guard.executors
         for executor in executors.values():
-            if executor.ptc and not executor.ptc_control and safe_name(executor.function.name) == name:
+            if (
+                "programmatic" in executor.allowed_callers
+                and not executor.ptc_control
+                and safe_name(executor.function.name) == name
+            ):
                 signature = build_tool_signature(executor.function)
                 tool_args = signature.bind(tuple(args), kwargs)
                 tool_event = LLMToolEvent(
@@ -74,10 +78,15 @@ class PTCBridgeImpl:
                 result_bytes = len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
                 if self.config.max_result_bytes is not None and result_bytes > self.config.max_result_bytes:
                     raise RuntimeError(
-                        f"Tool {executor.function.name} returned result exceeding max_result_bytes ({result_bytes} > {self.config.max_result_bytes})"
+                        f"Tool {executor.function.name} returned result exceeding max_result_bytes "
+                        f"({result_bytes} > {self.config.max_result_bytes})"
                     )
                 return data
 
+        if any(
+            not executor.ptc_control and safe_name(executor.function.name) == name for executor in executors.values()
+        ):
+            raise RuntimeError(f"Tool {name} is not authorized for programmatic calls")
         raise RuntimeError(f"Tool {name} not found")
 
     def _serialize_result(self, result: Any) -> tuple[bool, JSON_VALUE]:
@@ -105,7 +114,9 @@ class PTCBridgeImpl:
             return True, {key: self._serialize_result(value)[1] for key, value in result.items()}
         return True, str(result)
 
-    async def handle_session_call(self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]) -> JSON_TYPE:
+    async def handle_session_call(
+        self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
+    ) -> JSON_TYPE:
         if not guard.session:
             raise RuntimeError("No session available for this execution")
         if name not in apis:
@@ -125,18 +136,28 @@ class PTCBridgeImpl:
     async def handle_help(self, guard: ExecutionGuard, target: str | None) -> str:
         executors = guard.executors
         if target is None or target == "tools":
-            return "\n".join([f"tools.{safe_name(executor.function.name)}: {executor.function.description}" for executor in executors.values() if executor.ptc and not executor.ptc_control])
+            return "\n".join(
+                [
+                    f"tools.{safe_name(executor.function.name)}: {executor.function.description}"
+                    for executor in executors.values()
+                    if "programmatic" in executor.allowed_callers and not executor.ptc_control
+                ]
+            )
         if target == "session":
             return "Session API:\n" + "\n".join([f"session.{api}" for api in apis])
         if target.startswith("tools."):
-            bound_name = target[len("tools."):]
+            bound_name = target[len("tools.") :]
             for executor in executors.values():
-                if executor.ptc and not executor.ptc_control and safe_name(executor.function.name) == bound_name:
+                if (
+                    "programmatic" in executor.allowed_callers
+                    and not executor.ptc_control
+                    and safe_name(executor.function.name) == bound_name
+                ):
                     signature = build_tool_signature(executor.function)
                     return signature.help_text()
             return f"Tool {bound_name} not found"
         if target.startswith("session."):
-            api_name = target[len("session."):]
+            api_name = target[len("session.") :]
             if api_name not in apis:
                 return f"Session API {api_name} not found"
             method = getattr(guard.session, api_name, None)
@@ -149,7 +170,13 @@ class PTCBridgeImpl:
     async def handle_dir(self, guard: ExecutionGuard, target: str) -> list[str]:
         executors = guard.executors
         if target == "tools":
-            return sorted([safe_name(executor.function.name) for executor in executors.values() if executor.ptc and not executor.ptc_control])
+            return sorted(
+                [
+                    safe_name(executor.function.name)
+                    for executor in executors.values()
+                    if "programmatic" in executor.allowed_callers and not executor.ptc_control
+                ]
+            )
         if target == "session":
             return sorted(apis)
         return []

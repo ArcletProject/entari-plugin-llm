@@ -1,25 +1,28 @@
 from arclet.entari import Session
 from arclet.letoderea import Contexts
 
-from entari_plugin_llm import register_tool, SessionInfo
+from entari_plugin_llm import SessionInfo, register_tool
 from entari_plugin_llm.event import ToolExecutors
 from entari_plugin_llm.ptc.session_runtime import get_ptc_runtime
 
 EXECUTE_INSTRUCTION = """\
-You are provided `ptc_execute` tool to execute Python code in a sandboxed environment. 
-The code can use `await` at the top level and should use `print(...)` to output results. 
-You can access tools and session information through the asynchronous facades `tools` and `session`. 
-Use `await tools.dir()` or `await tools.help("tools.name")` to explore available tools, and `await session.dir()` or 
-    `await session.help("session.name")` for session information. 
-Output may be truncated, and while errors can be caught, cancellations or budget overruns cannot be intercepted. 
+You are provided `ptc_execute` tool to execute Python code in a sandboxed environment.
+The code can use `await` at the top level and should use `print(...)` to output results.
+You can access tools and session information through the asynchronous facades `tools` and `session`.
+Use `await tools.dir()` or `await tools.help("tools.name")` to explore available tools, and `await session.dir()` or
+    `await session.help("session.name")` for session information.
+Output may be truncated, and while errors can be caught, cancellations or budget overruns cannot be intercepted.
 Avoid relying on built-in help or dir functions.
 
-**notice**: In the sandboxed environment, you can only access tools that are explicitly marked as PTC tools.
+**notice**: Only tools authorized for programmatic calls (`allowed_callers` includes `programmatic`) are accessible
+through `tools`; other tools remain available only as direct tool calls.
 """
 
 
 @register_tool(instructions=EXECUTE_INSTRUCTION)
-async def ptc_execute(session: Session, code: str, context: Contexts, executors: ToolExecutors, llm_session: SessionInfo | None = None) -> str:
+async def ptc_execute(
+    session: Session, code: str, context: Contexts, executors: ToolExecutors, llm_session: SessionInfo | None = None
+) -> str:
     """在沙箱环境中执行 Python 代码并调用工具。
 
     Args:

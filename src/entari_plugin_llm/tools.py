@@ -32,7 +32,7 @@ from arclet.letoderea.subscriber import CompileParam
 from docstring_parser import DocstringParam, parse
 from tarina import Empty
 
-from .config import _conf
+from .config import AllowedCallersRule, _conf, parse_allowed_callers
 from .event.base import JSON_TYPE, LLMToolEvent, ToolArgProviderFactory, ToolExecutor, ToolExecutors, tools_pub
 from .log import logger
 
@@ -136,55 +136,82 @@ def prepare_agno_functions(functions: Iterable[Function], path: str, call_limit:
         function.pre_hook = wrap(function.pre_hook)
 
 
-def _selected_entari_tools(
+PREFER_PTC_INSTRUCTION = (
+    "When a task involves multiple steps, large intermediate results, data processing, or chaining tool calls, "
+    "prefer ptc_execute to orchestrate the calls in code; simple single-step tool calls can still be made directly."
+)
+
+
+def _mentions_programmatic(value: Any) -> bool:
+    if value == "programmatic":
+        return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(isinstance(item, str) and item == "programmatic" for item in value)
+    if isinstance(value, dict):
+        return any(_mentions_programmatic(item) for item in value.values())
+    return False
+
+
+def _resolve_entari_callers(
     path: str,
     config: dict[str, Any],
     candidates: list[RegisteredTool],
     *,
-    ptc_active: bool,
-) -> set[str]:
-    if "$code" not in config:
-        return set()
-    value = config["$code"]
-    if value is False:
-        return set()
-    if not _conf.ptc.enabled:
-        logger.warning(f"Ignoring $code for {path}: PTC is disabled")
-        return set()
-    if not ptc_active:
-        logger.warning(f"Ignoring $code for {path}: PTC runtime or control tools are unavailable")
-        return set()
-    if value is True:
-        logger.warning(
-            f"$code: true selects all current and future tools from {path}; consider listing tool names explicitly"
-        )
-        selected = candidates
-    elif isinstance(value, list):
-        if not value:
-            raise ValueError(f"{path}: $code must contain at least one tool name")
-        if any(not isinstance(name, str) or not name for name in value):
-            raise ValueError(f"{path}: $code must be a boolean or a list of non-empty tool names")
-        requested = set(value)
-        available = {registered.function.name for registered in candidates}
-        unknown = requested - available
+    programmatic_tools: set[str],
+) -> dict[str, frozenset[str]]:
+    rule = (
+        parse_allowed_callers(config["$allowed_callers"], path)
+        if "$allowed_callers" in config
+        else AllowedCallersRule()
+    )
+    available = {registered.function.name for registered in candidates}
+    if rule.per_tool:
+        unknown = set(rule.per_tool) - available
         if unknown:
-            raise ValueError(f"{path}: unknown $code tool name(s): {', '.join(sorted(unknown))}")
-        selected = [registered for registered in candidates if registered.function.name in requested]
-    else:
-        raise ValueError(f"{path}: $code must be a boolean or a list of tool names")
+            raise ValueError(f"{path}: unknown $allowed_callers tool name(s): {', '.join(sorted(unknown))}")
 
-    stopping = [registered.function.name for registered in selected if registered.function.stop_after_tool_call]
-    if stopping:
-        raise ValueError(
-            f"{path}: stop_after_tool_call tools cannot be selected by $code: {', '.join(sorted(stopping))}"
-        )
-    return {registered.function.name for registered in selected}
+    resolved: dict[str, frozenset[str]] = {}
+    for registered in candidates:
+        name = registered.function.name
+        callers = set(rule.callers_for(name))
+        if name in programmatic_tools:
+            callers.add("programmatic")
+        if "programmatic" in callers and registered.function.stop_after_tool_call:
+            raise ValueError(f"{path}: stop_after_tool_call tool {name!r} cannot be authorized for programmatic calls")
+        resolved[name] = frozenset(callers)
+    return resolved
+
+
+def _validate_programmatic_tools(
+    programmatic_tools: set[str],
+    entari_candidates: list[RegisteredTool],
+    agno_names: set[str],
+    excluded: set[str],
+    controls: dict[str, RegisteredTool],
+) -> None:
+    for name in sorted(programmatic_tools):
+        if not isinstance(name, str) or not name:
+            raise ValueError("ptc.programmatic_tools: tool names must be non-empty strings")
+        if name in PTC_CONTROL_TOOL_NAMES or name in controls:
+            raise ValueError(f"ptc.programmatic_tools: tool {name!r} is reserved for PTC control tools")
+        if name in excluded:
+            raise ValueError(f"ptc.programmatic_tools: tool {name!r} is excluded")
+        matches = [registered for registered in entari_candidates if registered.function.name == name]
+        if matches:
+            if any(registered.function.stop_after_tool_call for registered in matches):
+                raise ValueError(f"ptc.programmatic_tools: stop_after_tool_call tool {name!r} cannot be programmatic")
+            continue
+        if name in agno_names:
+            continue
+        raise ValueError(f"ptc.programmatic_tools: unknown tool {name!r}")
 
 
 def _merge_ptc_instructions(
     executors: ToolExecutors,
     tools: list[Toolkit | Function],
     hidden: list[RegisteredTool],
+    *,
+    prefer_programmatic: bool = False,
 ) -> None:
     execute = executors.get("ptc_execute")
     if execute is None:
@@ -193,6 +220,9 @@ def _merge_ptc_instructions(
     original = execute.function.instructions
     seen = {original} if original else set()
     additions: list[str] = []
+    if prefer_programmatic and PREFER_PTC_INSTRUCTION not in seen:
+        seen.add(PREFER_PTC_INSTRUCTION)
+        additions.append(PREFER_PTC_INSTRUCTION)
     for item in hidden:
         instruction = item.function.instructions
         if item.function.add_instructions and instruction and instruction not in seen:
@@ -217,7 +247,8 @@ def load_tools(configured_tools: dict[str, dict[str, Any]]) -> None:
         if path.startswith("$"):
             continue
         if not path.startswith("agno."):
-            if result := plugin.load_plugin(path, configured_tools[path]):
+            options = {key: value for key, value in configured_tools[path].items() if not key.startswith("$")}
+            if result := plugin.load_plugin(path, options):
                 _configured_tool_plugins.add(result.plugin.id)
             continue
 
@@ -450,6 +481,7 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
     excluded = exclude or set()
     tools: list[Toolkit | Function] = []
     tool_owners: dict[str, str] = {}
+    agno_names: set[str] = set()
     for path, toolkit_type in agno_tool_types.items():
         config = _conf.tools[path]
         options = {key: value for key, value in config.items() if not key.startswith("$")}
@@ -473,6 +505,7 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
                     f"Tool name {function.name!r} conflicts between {tool_owners[function.name]} and {path}"
                 )
             tool_owners[function.name] = path
+            agno_names.add(function.name)
 
         prepare_agno_functions(functions, path, config.get("$call_limit"))
         tools.append(toolkit)
@@ -512,37 +545,61 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             controls[name] = registered
             continue
         candidates_by_plugin.setdefault(registered.plugin_id, []).append(registered)
-    ptc_active = _conf.ptc.enabled and ptc_runtime_available() and PTC_CONTROL_TOOL_NAMES.issubset(controls)
-    selected_names: set[str] = set()
-    for plugin_id, (path, config) in plugin_configs.items():
-        selected_names.update(
-            _selected_entari_tools(
-                path,
-                config,
-                candidates_by_plugin.get(plugin_id, []),
-                ptc_active=ptc_active,
-            )
+    code_enabled = bool(_conf.ptc.code_execution_enabled)
+    programmatic_tools = set(_conf.ptc.programmatic_tools or set())
+    prefer_programmatic = bool(_conf.ptc.prefer_programmatic_calling)
+    ptc_active = code_enabled and ptc_runtime_available() and PTC_CONTROL_TOOL_NAMES.issubset(controls)
+    requested_programmatic = (
+        bool(programmatic_tools)
+        or prefer_programmatic
+        or any(
+            isinstance(config, dict) and _mentions_programmatic(config.get("$allowed_callers"))
+            for config in _conf.tools.values()
         )
+    )
+    all_entari_candidates = [item for items in candidates_by_plugin.values() for item in items]
+    if code_enabled:
+        _validate_programmatic_tools(programmatic_tools, all_entari_candidates, agno_names, excluded, controls)
+    if not ptc_active:
+        if requested_programmatic:
+            logger.warning(
+                "Ignoring programmatic tool caller permissions: PTC runtime or control tools are unavailable"
+            )
+        callers_by_name: dict[str, frozenset[str]] = {}
+    else:
+        callers_by_name = {}
+        for plugin_id, (path, config) in plugin_configs.items():
+            callers_by_name.update(
+                _resolve_entari_callers(
+                    path,
+                    config,
+                    candidates_by_plugin.get(plugin_id, []),
+                    programmatic_tools=programmatic_tools,
+                )
+            )
 
     hidden: list[RegisteredTool] = []
     for registered in entari_tools:
         name = registered.function.name
         fn = registered.function.model_copy()
+        is_control = name in PTC_CONTROL_TOOL_NAMES
+        callers = (
+            frozenset({"direct"}) if is_control or not ptc_active else callers_by_name.get(name, frozenset({"direct"}))
+        )
         executors[name] = ToolExecutor(
             function=fn,
             source="entari",
             plugin_id=registered.plugin_id,
             toolkit=None,
-            ptc=False,
-            ptc_control=name in PTC_CONTROL_TOOL_NAMES,
+            allowed_callers=callers,
+            ptc_control=is_control,
             call_guard=call_guards.get(registered.plugin_id),
         )
-        if name in selected_names:
-            executors[name].ptc = True
-            hidden.append(registered)
-        else:
+        if is_control or "direct" in callers:
             tools.append(fn)
+        if "programmatic" in callers and "direct" not in callers and not is_control:
+            hidden.append(registered)
 
     if ptc_active:
-        _merge_ptc_instructions(executors, tools, hidden)
+        _merge_ptc_instructions(executors, tools, hidden, prefer_programmatic=prefer_programmatic)
     return tools, executors

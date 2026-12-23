@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias
 
@@ -14,7 +14,7 @@ from ..config import PTCConfig
 from ..event import ToolExecutors
 from ..log import logger
 from ..sessions import SessionInfo
-from .sandbox import ExecutionGuard, SandboxSession, PTCBridge, load_eryx
+from .sandbox import ExecutionGuard, PTCBridge, SandboxSession, load_eryx
 
 SessionKey: TypeAlias = tuple[int | str | None, str]
 
@@ -108,8 +108,16 @@ class PTCRuntime:
         self._background_closes.add(task)
         task.add_done_callback(self._background_closes.discard)
 
+    def _rebuild_records(self, items: Iterable[tuple[SessionKey, PTCSessionRecord]]) -> None:
+        # tarina.lru.LRU 的 pop/clear 不会同步内部 __size，手动删除后继续插入会误淘汰
+        max_size = max(1, int(self.config.max_sessions))
+        records: LRU[SessionKey, PTCSessionRecord] = LRU(max_size)
+        for key, record in reversed(list(items)):
+            records[key] = record
+        self._records = records
+
     def _evict_record(self, record: PTCSessionRecord, message: str) -> None:
-        self._records.pop(record.key, None)
+        self._rebuild_records((key, value) for key, value in self._records.items() if key != record.key)
         self._add_notice(record.key, message)
         self._schedule_close(record.sandbox)
 
@@ -318,15 +326,16 @@ class PTCRuntime:
             return []
         current = time.monotonic() if now is None else now
         evicted: list[SessionKey] = []
+        remaining: list[tuple[SessionKey, PTCSessionRecord]] = []
         for key, record in self._records.items():
-            if record.holder is not None or record.lock.locked():
+            if record.holder is not None or record.lock.locked() or current - record.last_used < ttl:
+                remaining.append((key, record))
                 continue
-            if current - record.last_used < ttl:
-                continue
-            self._records.pop(key, None)
             self._add_notice(key, "PTC 会话因空闲超时被回收，之前的变量已清空")
             self._schedule_close(record.sandbox)
             evicted.append(key)
+        if evicted:
+            self._rebuild_records(remaining)
         return evicted
 
     async def start(self) -> None:
@@ -357,8 +366,8 @@ class PTCRuntime:
         self._background_closes.clear()
         if closing:
             await asyncio.gather(*closing, return_exceptions=True)
-        records = self._records.values()
-        self._records.clear()
+        records = list(self._records.values())
+        self._rebuild_records([])
         self._pending_notices.clear()
         for record in records:
             record.guard = None

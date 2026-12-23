@@ -84,7 +84,7 @@ class ToolExecutor:
     # execute: Callable[[Contexts, dict[str, Any]], Awaitable[Any]]
     function: Function
     source: Literal["entari", "agno", "ptc"]
-    ptc: bool = False
+    allowed_callers: frozenset[str] = frozenset({"direct"})
     ptc_control: bool = False
     plugin_id: str | None = None
     toolkit: str | None = None
