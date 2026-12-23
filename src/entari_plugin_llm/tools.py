@@ -49,6 +49,12 @@ available_functions: dict[str, RegisteredTool] = {}
 agno_tool_types: dict[str, type[Toolkit]] = {}
 _configured_tool_plugins: set[str] = set()
 PTC_CONTROL_TOOL_NAMES = frozenset({"ptc_execute", "ptc_reset"})
+PTC_CONTROL_TOOL_MODULE = "entari_plugin_llm.builtins.tools.ptc"
+
+
+def _is_ptc_control_tool(registered: RegisteredTool) -> bool:
+    target_module = getattr(registered.subscriber.callable_target, "__module__", None)
+    return target_module == PTC_CONTROL_TOOL_MODULE and registered.function.name in PTC_CONTROL_TOOL_NAMES
 
 
 def call_guard(path: str, call_limit: int | None) -> Callable[[], None] | None:
@@ -495,7 +501,10 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
         tool_owners[name] = registered.plugin_id
         entari_tools.append(registered)
         if name in PTC_CONTROL_TOOL_NAMES:
-            raise ValueError(f"Tool name {name!r} is reserved for PTC control tools")
+            if not _is_ptc_control_tool(registered):
+                raise ValueError(f"Tool name {name!r} is reserved for PTC control tools")
+            controls[name] = registered
+            continue
         candidates_by_plugin.setdefault(registered.plugin_id, []).append(registered)
     ptc_active = _conf.ptc.enabled and PTC_CONTROL_TOOL_NAMES.issubset(controls)
     selected_names: set[str] = set()
