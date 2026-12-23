@@ -360,5 +360,32 @@ class PtcCallerAuthorizationTests(unittest.TestCase):
         self.assertNotIn("second", asyncio.run(bridge.handle_dir(guard, "tools")))
 
 
+class SessionResultNormalizationTests(unittest.TestCase):
+    def test_session_send_result_is_normalized_for_sandbox_json(self):
+        import json
+        from dataclasses import dataclass
+        from datetime import datetime, timezone
+
+        @dataclass(slots=True)
+        class Receipt:
+            id: str
+            created_at: datetime
+            nested: dict
+
+        class FakeSession:
+            async def send(self, message):
+                return [Receipt("m1", datetime(2026, 1, 1, tzinfo=timezone.utc), {"user": {"id": "u1"}})]
+
+        bridge = bridge_module.PTCBridgeImpl(SimpleNamespace(max_result_bytes=1024 * 1024))
+        guard = SimpleNamespace(session=FakeSession())
+        result = asyncio.run(bridge.handle_session_call(guard, "send", ["hi"], {}))
+
+        encoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        self.assertEqual(
+            json.loads(encoded),
+            [{"id": "m1", "created_at": "2026-01-01T00:00:00+00:00", "nested": {"user": {"id": "u1"}}}],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

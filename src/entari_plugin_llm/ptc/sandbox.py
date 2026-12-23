@@ -50,7 +50,6 @@ if TYPE_CHECKING:
 else:
     _ERYX_MOD: ModuleType | None = None
 
-
     def load_eryx() -> ModuleType:
         global _ERYX_MOD
         if _ERYX_MOD is not None:
@@ -327,6 +326,7 @@ class SandboxSession:
         self._output.reset()
         phase = "prelude" if self._eryx_session is None else "restore"
         try:
+
             async def execute() -> tuple[str, bool]:
                 if self._eryx_session is None:
                     session = self._eryx_session = self._create_session(eryx)

@@ -1,7 +1,6 @@
 from arclet.entari import metadata
 from arclet.entari.plugin import PluginRole
 
-
 metadata(
     name="消息记录插件",
     role=PluginRole.LIBRARY,

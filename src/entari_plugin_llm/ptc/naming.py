@@ -1,6 +1,7 @@
+import keyword
+import re
 from dataclasses import dataclass
 from typing import Any
-import keyword, re
 
 from agno.tools import Function
 
@@ -114,8 +115,9 @@ def build_tool_signature(function: Function, used_names: set[str] | None = None)
     )
 
 
-if __name__ == '__main__':
-    def example_tool(arg1: int | float, arg2: str = "default"):
+if __name__ == "__main__":
+
+    def example_tool(arg1: float, arg2: str = "default"):
         """This is an example tool."""
         pass
 

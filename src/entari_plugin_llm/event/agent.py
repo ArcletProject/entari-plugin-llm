@@ -1,15 +1,15 @@
 from dataclasses import dataclass
-from typing import Literal, Any, TypeVar, Generic, Self
+from typing import Any, Generic, Literal, Self, TypeVar
 
-from agno.run.agent import RunOutputEvent, RunOutput, RunEvent, RUN_EVENT_TYPE_REGISTRY
+from agno.run.agent import RUN_EVENT_TYPE_REGISTRY, RunEvent, RunOutput, RunOutputEvent
 from arclet.entari import Session
 from arclet.entari.const import ITEM_ACCOUNT, ITEM_SESSION
-from arclet.letoderea import define, publish, waterfall, post, Contexts, provide, Result
+from arclet.letoderea import Contexts, Result, define, post, provide, publish, waterfall
 from satori.parser import snake_case
 
 from ..config import ScopedModel
-from ..sessions import SessionInfo
 from ..log import logger
+from ..sessions import SessionInfo
 
 AgentEventMode = Literal["publish", "waterfall", "post"]
 
@@ -34,9 +34,7 @@ class AgentEvent(Generic[TEA]):
     model_config: ScopedModel | None = None
     content: Any = None  # 仅 OutputModelResponseCompleted 使用
 
-    providers = [
-        provide(SessionInfo, call="$llm_session")
-    ]
+    providers = [provide(SessionInfo, call="$llm_session")]
 
     async def gather(self, context: Contexts):
         context["$agent_event"] = self.raw
@@ -69,7 +67,14 @@ def interpret_waterfall_value(current: AgentEvent, value: Result | None) -> Agen
     elif isinstance(res, AgentEvent):
         return res
     elif isinstance(res, RunOutputEvent):
-        return AgentEvent(type=RunEvent(res.event), raw=res, session=current.session, llm_session=current.llm_session, model_config=current.model_config, content=getattr(res, "content", None))
+        return AgentEvent(
+            type=RunEvent(res.event),
+            raw=res,
+            session=current.session,
+            llm_session=current.llm_session,
+            model_config=current.model_config,
+            content=getattr(res, "content", None),
+        )
     else:
         logger.warning(f"waterfall returned unexpected value: {res!r}. Ignoring and continuing with current event.")
         return current

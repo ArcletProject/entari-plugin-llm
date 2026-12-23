@@ -1,5 +1,11 @@
 import inspect
 import json
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
+from datetime import date, datetime
+from datetime import time as datetime_time
+from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from agno.exceptions import AgentRunException
@@ -29,6 +35,37 @@ STATIC_METHODS = frozenset(
 funcs = inspect.getmembers(ApiProtocol, predicate=lambda x: inspect.isfunction(x) or inspect.ismethod(x))
 apis = [name for name, func in funcs if name not in STATIC_METHODS]
 apis.append("internal")
+
+
+def _normalize_json_value(value: Any) -> JSON_VALUE:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Enum):
+        return _normalize_json_value(value.value)
+    if isinstance(value, (datetime, date, datetime_time)):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, Path):
+        return str(value)
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        try:
+            dumped = model_dump(mode="json")
+        except TypeError:
+            dumped = model_dump()
+        return _normalize_json_value(dumped)
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _normalize_json_value(getattr(value, item.name))
+            for item in fields(value)
+            if not item.name.startswith("_")
+        }
+    if isinstance(value, Mapping):
+        return {str(key): _normalize_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_normalize_json_value(item) for item in value]
+    return str(value)
 
 
 class PTCBridgeImpl:
@@ -131,7 +168,7 @@ class PTCBridgeImpl:
                 result = await method(*args, **kwargs)
         except Exception as e:
             raise RuntimeError(f"Error calling Session API {name}: {e!r}") from e
-        return result
+        return _normalize_json_value(result)
 
     async def handle_help(self, guard: ExecutionGuard, target: str | None) -> str:
         executors = guard.executors
