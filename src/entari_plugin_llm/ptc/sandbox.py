@@ -135,7 +135,7 @@ class ExecutionGuard:
             loop.call_soon_threadsafe(cancel_tasks)
 
 
-class PtcBridge(Protocol):
+class PTCBridge(Protocol):
     async def handle_tool_call(
         self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
     ) -> JSON_TYPE: ...
@@ -192,7 +192,7 @@ class _OutputBuffer:
 
 
 class SandboxSession:
-    def __init__(self, config: PTCConfig, bridge: PtcBridge, get_guard: Callable[[], ExecutionGuard | None]) -> None:
+    def __init__(self, config: PTCConfig, bridge: PTCBridge, get_guard: Callable[[], ExecutionGuard | None]) -> None:
         self.config = config
         self.bridge = bridge
         self.get_guard = get_guard
