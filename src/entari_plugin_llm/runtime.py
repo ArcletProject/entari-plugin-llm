@@ -9,8 +9,8 @@ from agno.exceptions import AgentRunException
 from agno.run.agent import RunOutput
 from agno.run.requirement import RunRequirement
 from arclet.entari import Session
-from arclet.letoderea import Contexts, ExceptionEvent, post, on
-from arclet.letoderea.exceptions import InnerHandlerException, ExitState, _ExitException
+from arclet.letoderea import Contexts, ExceptionEvent, on, post
+from arclet.letoderea.exceptions import ExitState, InnerHandlerException, _ExitException
 
 from .event import LLMToolEvent, ToolExecutors
 from .event.base import JSON_VALUE
@@ -65,9 +65,7 @@ async def run_llm_tools(
         if result:
             requirement.set_external_execution_result(_serialize_result(result.value))
         elif exc:
-            requirement.set_external_execution_result(
-                json.dumps({"ok": False, "error": repr(exc)}, ensure_ascii=False)
-            )
+            requirement.set_external_execution_result(json.dumps({"ok": False, "error": repr(exc)}, ensure_ascii=False))
         else:
             requirement.set_external_execution_result(
                 json.dumps({"ok": False, "error": "Tool execution returned no result"}, ensure_ascii=False)

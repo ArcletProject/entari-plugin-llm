@@ -26,14 +26,14 @@ from agno.utils.schema import (
 )
 from arclet.entari import plugin
 from arclet.entari.plugin.model import Plugin, current_plugin
-from arclet.letoderea import Propagator, Subscriber, STOP
+from arclet.letoderea import STOP, Propagator, Subscriber
 from arclet.letoderea.scope import RegisterWrapper
 from arclet.letoderea.subscriber import CompileParam
 from docstring_parser import DocstringParam, parse
 from tarina import Empty
 
 from .config import _conf
-from .event.base import JSON_TYPE, LLMToolEvent, tools_pub, ToolExecutor, ToolExecutors, ToolArgProviderFactory
+from .event.base import JSON_TYPE, LLMToolEvent, ToolArgProviderFactory, ToolExecutor, ToolExecutors, tools_pub
 from .log import logger
 
 
@@ -48,6 +48,7 @@ class RegisteredTool:
 available_functions: dict[str, RegisteredTool] = {}
 agno_tool_types: dict[str, type[Toolkit]] = {}
 _configured_tool_plugins: set[str] = set()
+PTC_CONTROL_TOOL_NAMES = frozenset({"ptc_execute", "ptc_reset"})
 
 
 def call_guard(path: str, call_limit: int | None) -> Callable[[], None] | None:
@@ -121,6 +122,81 @@ def prepare_agno_functions(functions: Iterable[Function], path: str, call_limit:
 
     for function in functions:
         function.pre_hook = wrap(function.pre_hook)
+
+
+def _selected_entari_tools(
+    path: str,
+    config: dict[str, Any],
+    candidates: list[RegisteredTool],
+    *,
+    ptc_active: bool,
+) -> set[str]:
+    if "$code" not in config:
+        return set()
+    value = config["$code"]
+    if not _conf.ptc.enabled:
+        logger.warning(f"Ignoring $code for {path}: PTC is disabled")
+        return set()
+    if not ptc_active:
+        logger.warning(f"Ignoring $code for {path}: PTC control tools are unavailable")
+        return set()
+    if value is False:
+        return set()
+    if value is True:
+        logger.warning(
+            f"$code: true selects all current and future tools from {path}; consider listing tool names explicitly"
+        )
+        selected = candidates
+    elif isinstance(value, list):
+        if not value:
+            raise ValueError(f"{path}: $code must contain at least one tool name")
+        if any(not isinstance(name, str) or not name for name in value):
+            raise ValueError(f"{path}: $code must be a boolean or a list of non-empty tool names")
+        requested = set(value)
+        available = {registered.function.name for registered in candidates}
+        unknown = requested - available
+        if unknown:
+            raise ValueError(f"{path}: unknown $code tool name(s): {', '.join(sorted(unknown))}")
+        selected = [registered for registered in candidates if registered.function.name in requested]
+    else:
+        raise ValueError(f"{path}: $code must be a boolean or a list of tool names")
+
+    stopping = [registered.function.name for registered in selected if registered.function.stop_after_tool_call]
+    if stopping:
+        raise ValueError(
+            f"{path}: stop_after_tool_call tools cannot be selected by $code: {', '.join(sorted(stopping))}"
+        )
+    return {registered.function.name for registered in selected}
+
+
+def _merge_ptc_instructions(
+    executors: ToolExecutors,
+    tools: list[Toolkit | Function],
+    hidden: list[RegisteredTool],
+) -> None:
+    execute = executors.get("ptc_execute")
+    if execute is None:
+        return
+
+    original = execute.function.instructions
+    seen = {original} if original else set()
+    additions: list[str] = []
+    for item in hidden:
+        instruction = item.function.instructions
+        if item.function.add_instructions and instruction and instruction not in seen:
+            seen.add(instruction)
+            additions.append(instruction)
+    if not additions:
+        return
+
+    function = execute.function.model_copy()
+    function.instructions = "\n\n".join(([original] if original else []) + additions)
+    function.add_instructions = True
+    execute.function = function
+    for index, tool in enumerate(tools):
+        if isinstance(tool, Function) and tool.name == "ptc_execute":
+            tools[index] = function
+            break
 
 
 def load_tools(configured_tools: dict[str, dict[str, Any]]) -> None:
@@ -227,8 +303,13 @@ class _ToolPropagator(Propagator):
         entry_docs = "\n".join(lines)
         parameters = process_jsonschema(
             subscriber.__name__,
-            [p for p in subscriber.params if not p.providers or (len(p.providers) == 1 and isinstance(p.providers[0], ToolArgProviderFactory._ToolArgProvider))],
-            parsed.params
+            [
+                p
+                for p in subscriber.params
+                if not p.providers
+                or (len(p.providers) == 1 and isinstance(p.providers[0], ToolArgProviderFactory._ToolArgProvider))
+            ],
+            parsed.params,
         )
 
         tool_config = {
@@ -301,6 +382,9 @@ class _ToolPropagator(Propagator):
         if event.target.name != self.tool_name:
             return STOP
         logger.debug(f"Calling tool: {self.tool_name} with args: {event.args or {}}")
+        executor = event.executors.get(self.tool_name) if event.executors is not None else None
+        if executor is not None and executor.call_guard is not None:
+            await executor.call_guard()
 
     def compose(self):
         yield self.guard_tool_route, True, 5
@@ -366,27 +450,35 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
         for name in excluded:
             toolkit.functions.pop(name, None)
             toolkit.async_functions.pop(name, None)
-        for function in toolkit.get_async_functions().values():
+        functions = {id(fn): fn for fn in (*toolkit.functions.values(), *toolkit.async_functions.values())}.values()
+        for function in functions:
             if function.name in excluded:
                 continue
+            if function.name in PTC_CONTROL_TOOL_NAMES:
+                raise ValueError(f"Tool name {function.name!r} is reserved for PTC control tools")
             if function.name in tool_owners:
                 raise ValueError(
                     f"Tool name {function.name!r} conflicts between {tool_owners[function.name]} and {path}"
                 )
             tool_owners[function.name] = path
 
-        functions = {id(fn): fn for fn in (*toolkit.functions.values(), *toolkit.async_functions.values())}.values()
-
         prepare_agno_functions(functions, path, config.get("$call_limit"))
         tools.append(toolkit)
 
     guards = {}
+    plugin_configs: dict[str, tuple[str, dict[str, Any]]] = {}
     for path, config in _conf.tools.items():
         if not path.startswith(("$", "agno.")):
             plg = plugin.find_plugin(path)
-            guards[plg.id if plg else path] = (path, config.get("$call_limit"))
+            plugin_id = plg.id if plg else path
+            guards[plugin_id] = (path, config.get("$call_limit"))
+            plugin_configs[plugin_id] = (path, config)
 
     executors: ToolExecutors = {}
+    candidates_by_plugin: dict[str, list[RegisteredTool]] = {}
+    controls: dict[str, RegisteredTool] = {}
+    entari_tools: list[RegisteredTool] = []
+    call_guards = {plugin_id: call_guard_async(path, call_limit) for plugin_id, (path, call_limit) in guards.items()}
     for registered in available_functions.values():
         if registered.owner is not None and not registered.owner.is_available:
             continue
@@ -401,12 +493,25 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             raise ValueError(f"Tool name {name!r} conflicts between {tool_owners[name]} and {registered.plugin_id}")
 
         tool_owners[name] = registered.plugin_id
-        if guards.get(registered.plugin_id):
-            path, call_limit = guards[registered.plugin_id]
-            guard = call_guard_async(path, call_limit)
-            if guard is not None:
-                registered.subscriber.propagate(guard, prepend=True, priority=10)
+        entari_tools.append(registered)
+        if name in PTC_CONTROL_TOOL_NAMES:
+            raise ValueError(f"Tool name {name!r} is reserved for PTC control tools")
+        candidates_by_plugin.setdefault(registered.plugin_id, []).append(registered)
+    ptc_active = _conf.ptc.enabled and PTC_CONTROL_TOOL_NAMES.issubset(controls)
+    selected_names: set[str] = set()
+    for plugin_id, (path, config) in plugin_configs.items():
+        selected_names.update(
+            _selected_entari_tools(
+                path,
+                config,
+                candidates_by_plugin.get(plugin_id, []),
+                ptc_active=ptc_active,
+            )
+        )
 
+    hidden: list[RegisteredTool] = []
+    for registered in entari_tools:
+        name = registered.function.name
         fn = registered.function.model_copy()
         executors[name] = ToolExecutor(
             function=fn,
@@ -414,6 +519,15 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             plugin_id=registered.plugin_id,
             toolkit=None,
             ptc=False,
+            ptc_control=name in PTC_CONTROL_TOOL_NAMES,
+            call_guard=call_guards.get(registered.plugin_id),
         )
-        tools.append(fn)
+        if name in selected_names:
+            executors[name].ptc = True
+            hidden.append(registered)
+        else:
+            tools.append(fn)
+
+    if ptc_active:
+        _merge_ptc_instructions(executors, tools, hidden)
     return tools, executors

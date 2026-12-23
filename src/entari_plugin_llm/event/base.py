@@ -1,11 +1,11 @@
-from collections.abc import Callable, Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, TypeAlias, Literal
+from typing import Any, Literal, TypeAlias
 
 from agno.tools import Function
 from arclet.entari import MessageChain, MessageCreatedEvent, Session
 from arclet.entari.const import ITEM_ACCOUNT, ITEM_SESSION
-from arclet.letoderea import Contexts, Result, Provider, ProviderFactory, define, provide, Param
+from arclet.letoderea import Contexts, Param, Provider, ProviderFactory, Result, define, provide
 from arclet.letoderea.provider import get_providers
 from tarina import generic_isinstance
 
@@ -88,6 +88,7 @@ class ToolExecutor:
     ptc_control: bool = False
     plugin_id: str | None = None
     toolkit: str | None = None
+    call_guard: Callable[[], Awaitable[None]] | None = None
 
 
 ToolExecutors: TypeAlias = dict[str, ToolExecutor]
