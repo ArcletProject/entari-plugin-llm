@@ -57,6 +57,12 @@ def _is_ptc_control_tool(registered: RegisteredTool) -> bool:
     return target_module == PTC_CONTROL_TOOL_MODULE and registered.function.name in PTC_CONTROL_TOOL_NAMES
 
 
+def ptc_runtime_available() -> bool:
+    from .ptc.sandbox import ptc_runtime_available as is_available
+
+    return is_available()
+
+
 def call_guard(path: str, call_limit: int | None) -> Callable[[], None] | None:
     if call_limit is None:
         return None
@@ -140,13 +146,13 @@ def _selected_entari_tools(
     if "$code" not in config:
         return set()
     value = config["$code"]
+    if value is False:
+        return set()
     if not _conf.ptc.enabled:
         logger.warning(f"Ignoring $code for {path}: PTC is disabled")
         return set()
     if not ptc_active:
-        logger.warning(f"Ignoring $code for {path}: PTC control tools are unavailable")
-        return set()
-    if value is False:
+        logger.warning(f"Ignoring $code for {path}: PTC runtime or control tools are unavailable")
         return set()
     if value is True:
         logger.warning(
@@ -506,7 +512,7 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             controls[name] = registered
             continue
         candidates_by_plugin.setdefault(registered.plugin_id, []).append(registered)
-    ptc_active = _conf.ptc.enabled and PTC_CONTROL_TOOL_NAMES.issubset(controls)
+    ptc_active = _conf.ptc.enabled and ptc_runtime_available() and PTC_CONTROL_TOOL_NAMES.issubset(controls)
     selected_names: set[str] = set()
     for plugin_id, (path, config) in plugin_configs.items():
         selected_names.update(

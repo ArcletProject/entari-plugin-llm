@@ -7,7 +7,7 @@ authors = [
     {"name" = "KomoriDev", "email" = "mute231010@gmail.com"}
 ]
 dependencies = [
-    "arclet-entari>=0.19.2",
+    "arclet-entari>=0.19.4",
     "agno[sqlite,openai]>=3.1.8",
     "docstring-parser>=0.17.0",
     "entari-plugin-user>=0.2.0",

@@ -83,7 +83,12 @@ plugins:
       ::no_reply: {}
       ::chat_history:
         $call_limit: 3
+      ::ptc: {}
+      ::webpage_processor:
+        $code: true
     memory:
+      enabled: true
+    ptc:
       enabled: true
     chatlog_enabled: true
     prompt: |

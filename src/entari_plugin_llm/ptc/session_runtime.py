@@ -14,7 +14,7 @@ from ..config import PTCConfig
 from ..event import ToolExecutors
 from ..log import logger
 from ..sessions import SessionInfo
-from .sandbox import ExecutionGuard, SandboxSession, load_eryx
+from .sandbox import ExecutionGuard, SandboxSession, PTCBridge, load_eryx
 
 SessionKey: TypeAlias = tuple[int | str | None, str]
 
@@ -43,7 +43,7 @@ class _CapacityError(RuntimeError):
 
 
 @dataclass
-class PtcSessionRecord:
+class PTCSessionRecord:
     key: SessionKey
     sandbox: SandboxSession | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -69,18 +69,18 @@ def _with_notices(notices: list[str], text: str) -> str:
     return prefix
 
 
-class PtcRuntime:
+class PTCRuntime:
     def __init__(
         self,
         config: PTCConfig,
-        bridge: Any,
+        bridge: PTCBridge,
         *,
         sandbox_factory: Callable[..., SandboxSession] = SandboxSession,
     ) -> None:
         self.config = config
         self.bridge = bridge
         self._sandbox_factory = sandbox_factory
-        self._records: LRU[SessionKey, PtcSessionRecord] = LRU(max(1, int(config.max_sessions)))
+        self._records: LRU[SessionKey, PTCSessionRecord] = LRU(max(1, int(config.max_sessions)))
         self._pending_notices: dict[SessionKey, list[str]] = {}
         self._cleanup_task: asyncio.Task[Any] | None = None
         self._background_closes: set[asyncio.Task[Any]] = set()
@@ -108,16 +108,16 @@ class PtcRuntime:
         self._background_closes.add(task)
         task.add_done_callback(self._background_closes.discard)
 
-    def _evict_record(self, record: PtcSessionRecord, message: str) -> None:
+    def _evict_record(self, record: PTCSessionRecord, message: str) -> None:
         self._records.pop(record.key, None)
         self._add_notice(record.key, message)
         self._schedule_close(record.sandbox)
 
-    def _touch_record(self, record: PtcSessionRecord) -> None:
+    def _touch_record(self, record: PTCSessionRecord) -> None:
         if self._records.has_key(record.key):
             self._records[record.key] = record
 
-    def _get_or_create_record(self, key: SessionKey) -> PtcSessionRecord:
+    def _get_or_create_record(self, key: SessionKey) -> PTCSessionRecord:
         record = self._records.get(key, None)
         if record is not None:
             return record
@@ -134,11 +134,11 @@ class PtcRuntime:
             if oldest is None:
                 raise _CapacityError("PTC 会话繁忙：会话数量已达上限且没有可回收的空闲会话")
             self._evict_record(oldest, "PTC 会话因数量上限被回收，之前的变量已清空")
-        record = PtcSessionRecord(key=key, last_used=time.monotonic())
+        record = PTCSessionRecord(key=key, last_used=time.monotonic())
         self._records[key] = record
         return record
 
-    def _begin_notices(self, key: SessionKey | None, record: PtcSessionRecord) -> list[str]:
+    def _begin_notices(self, key: SessionKey | None, record: PTCSessionRecord) -> list[str]:
         if key is None:
             return []
         notices = self._pending_notices.pop(key, [])
@@ -185,7 +185,7 @@ class PtcRuntime:
         guard: ExecutionGuard | None = None
         ephemeral_key = (None, "") if key is None else None
 
-        record: PtcSessionRecord
+        record: PTCSessionRecord
         if key is not None:
             try:
                 record = self._get_or_create_record(key)
@@ -194,7 +194,7 @@ class PtcRuntime:
             if record.holder is current_task:
                 return "禁止嵌套 PTC 执行"
         else:
-            record = PtcSessionRecord(key=ephemeral_key or (None, ""), last_used=time.monotonic())
+            record = PTCSessionRecord(key=ephemeral_key or (None, ""), last_used=time.monotonic())
             record.holder = current_task
 
         wait_timeout = max(0.0, min(timeout, deadline - started_at))
@@ -367,13 +367,13 @@ class PtcRuntime:
             record.sandbox = None
 
 
-_ptc_runtime: PtcRuntime | None = None
+_ptc_runtime: PTCRuntime | None = None
 
 
-def get_ptc_runtime() -> PtcRuntime | None:
+def get_ptc_runtime() -> PTCRuntime | None:
     return _ptc_runtime
 
 
-def set_ptc_runtime(runtime: PtcRuntime | None) -> None:
+def set_ptc_runtime(runtime: PTCRuntime | None) -> None:
     global _ptc_runtime
     _ptc_runtime = runtime

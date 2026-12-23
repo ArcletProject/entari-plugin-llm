@@ -26,6 +26,8 @@ from .runtime import ToolExecutors, run_llm_tools
 from .sessions import AgnoSessionStore, SessionInfo
 from .skills import apply_skills, resolve_selections
 from .tools import get_agno_tools
+from .ptc.session_runtime import PTCRuntime, set_ptc_runtime, get_ptc_runtime
+from .ptc.bridge import PTCBridgeImpl
 
 TOutput = TypeVar("TOutput")
 OutputType = Literal["json_object"] | type[Any] | dict[str, Any]
@@ -486,6 +488,10 @@ class LLMService(Service):
             # 主动补齐（幂等）。
             await self._db._create_all_tables()
             self._sessions = AgnoSessionStore(self._db, self.id)
+            if _conf.ptc.enabled:
+                rtm = PTCRuntime(_conf.ptc, PTCBridgeImpl(_conf.ptc))
+                set_ptc_runtime(rtm)
+                await rtm.start()
 
         async with self.stage("blocking"):
             await manager.status.wait_for_sigexit()
@@ -493,6 +499,9 @@ class LLMService(Service):
         async with self.stage("cleanup"):
             if self._db is not None:
                 await self._db.db_engine.dispose()
+            if ptm := get_ptc_runtime():
+                await ptm.close()
+                set_ptc_runtime(None)
 
 
 llm = LLMService()

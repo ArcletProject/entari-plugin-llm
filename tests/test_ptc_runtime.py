@@ -51,8 +51,8 @@ if "entari_plugin_llm.log" not in sys.modules:
 from arclet.letoderea import Contexts
 
 from entari_plugin_llm.ptc.session_runtime import (
-    PtcRuntime,
-    PtcSessionRecord,
+    PTCRuntime,
+    PTCSessionRecord,
     get_ptc_runtime,
     set_ptc_runtime,
 )
@@ -132,15 +132,15 @@ async def _wait_until(predicate, timeout: float = 2.0) -> None:
 class PtcRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.state = FakeSandboxState()
-        self.runtime: PtcRuntime | None = None
+        self.runtime: PTCRuntime | None = None
 
     async def asyncTearDown(self) -> None:
         if self.runtime is not None:
             await self.runtime.close()
 
-    def make_runtime(self, **overrides: Any) -> tuple[PtcRuntime, _TestPtcConfig]:
+    def make_runtime(self, **overrides: Any) -> tuple[PTCRuntime, _TestPtcConfig]:
         config = _TestPtcConfig(**overrides)
-        self.runtime = PtcRuntime(config, object(), sandbox_factory=self.state.factory)
+        self.runtime = PTCRuntime(config, object(), sandbox_factory=self.state.factory)
         return self.runtime, config
 
     async def test_same_session_persists_and_users_are_isolated(self) -> None:
@@ -526,7 +526,7 @@ class PtcRuntimeTests(unittest.IsolatedAsyncioTestCase):
         set_ptc_runtime(previous)
         info = FakeSessionInfo("u1", "missing")
         self.assertIn("已重置", await runtime.reset(llm_session=info))
-        self.assertIsInstance(PtcSessionRecord(key=("u1", "x"), sandbox=None), PtcSessionRecord)
+        self.assertIsInstance(PTCSessionRecord(key=("u1", "x"), sandbox=None), PTCSessionRecord)
 
 
 if __name__ == "__main__":

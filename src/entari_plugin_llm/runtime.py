@@ -65,7 +65,7 @@ async def run_llm_tools(
         if result:
             requirement.set_external_execution_result(_serialize_result(result.value))
         elif exc:
-            requirement.set_external_execution_result(json.dumps({"ok": False, "error": repr(exc)}, ensure_ascii=False))
+            requirement.set_external_execution_result(_serialize_result(exc))
         else:
             requirement.set_external_execution_result(
                 json.dumps({"ok": False, "error": "Tool execution returned no result"}, ensure_ascii=False)

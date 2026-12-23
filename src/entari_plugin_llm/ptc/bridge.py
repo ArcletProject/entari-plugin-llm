@@ -1,0 +1,155 @@
+import inspect
+import json
+from typing import Any
+
+from agno.exceptions import AgentRunException
+from arclet.letoderea.exceptions import _ExitException, ExitState, InnerHandlerException
+from satori.client import ApiProtocol
+
+from arclet.letoderea import post, ExceptionEvent, on
+from arclet.entari.session import ITERATOR_METHODS
+
+from ..config import PTCConfig
+from ..event.base import JSON_TYPE, LLMToolEvent, JSON_VALUE
+from .sandbox import ExecutionGuard
+from .naming import safe_name, build_tool_signature
+
+
+STATIC_METHODS = frozenset(
+    {
+        "__init__",
+        "call_api",
+        "request_internal",
+        # "send",
+        # "send_message",
+        # "send_private_message",
+        # "update_message",
+        # "message_create",
+    }
+)
+
+funcs = inspect.getmembers(ApiProtocol, predicate=lambda x: inspect.isfunction(x) or inspect.ismethod(x))
+apis = [name for name, func in funcs if name not in STATIC_METHODS]
+apis.append("internal")
+
+
+class PTCBridgeImpl:
+    def __init__(self, config: PTCConfig) -> None:
+        self.config = config
+
+    async def handle_tool_call(self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]) -> JSON_TYPE:
+        executors = guard.executors
+        for executor in executors.values():
+            if executor.ptc and not executor.ptc_control and safe_name(executor.function.name) == name:
+                signature = build_tool_signature(executor.function)
+                tool_args = signature.bind(tuple(args), kwargs)
+                tool_event = LLMToolEvent(
+                    session=guard.session,
+                    llm_session=guard.llm_session,
+                    target=executor.function,
+                    args=tool_args,
+                    executors=executors,
+                )
+                task = post(tool_event, inherit_ctx=guard.context, validate=True)
+
+                exc = None
+
+                @on(ExceptionEvent, once=True)
+                async def handle_exception(event: ExceptionEvent):
+                    nonlocal exc
+
+                    if event.origin is tool_event:
+                        exc = event.exception
+
+                result = await task
+
+                if result:
+                    ok, data = self._serialize_result(result.value)
+                elif exc:
+                    ok, data = self._serialize_result(exc)
+                else:
+                    ok, data = False, "Tool execution returned no result"
+                if not ok:
+                    raise RuntimeError(data)
+                result_bytes = len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+                if self.config.max_result_bytes is not None and result_bytes > self.config.max_result_bytes:
+                    raise RuntimeError(
+                        f"Tool {executor.function.name} returned result exceeding max_result_bytes ({result_bytes} > {self.config.max_result_bytes})"
+                    )
+                return data
+
+        raise RuntimeError(f"Tool {name} not found")
+
+    def _serialize_result(self, result: Any) -> tuple[bool, JSON_VALUE]:
+        if isinstance(result, (str, int, float, bool, type(None))):
+            return True, result
+        if isinstance(result, ExitState):
+            data = "已结束对话" if result is ExitState.stop else "Tool requested to stop the agent run"
+            return True, data
+        if isinstance(result, _ExitException):
+            if result.args[1]:
+                return False, f"Tool requested to stop the agent run with message: {result.args[1]}"
+            return True, result.args[0] if result.args else None
+        if isinstance(result, Exception):
+            if isinstance(result, AgentRunException):
+                return False, f"AgentRunException: {result}"
+            if isinstance(result, InnerHandlerException):
+                e = result.args[0]
+                if isinstance(e, AgentRunException):
+                    return False, f"AgentRunException: {e}"
+                result = e
+            return False, f"Exception: {result}"
+        if isinstance(result, list):
+            return True, [self._serialize_result(item)[1] for item in result]
+        if isinstance(result, dict):
+            return True, {key: self._serialize_result(value)[1] for key, value in result.items()}
+        return True, str(result)
+
+    async def handle_session_call(self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]) -> JSON_TYPE:
+        if not guard.session:
+            raise RuntimeError("No session available for this execution")
+        if name not in apis:
+            raise RuntimeError(f"Session API {name} not found")
+        method = getattr(guard.session, name, None)
+        if not method:
+            raise RuntimeError(f"Session API {name} not found")
+        try:
+            if method in ITERATOR_METHODS:
+                result = [i async for i in method(*args, **kwargs)]
+            else:
+                result = await method(*args, **kwargs)
+        except Exception as e:
+            raise RuntimeError(f"Error calling Session API {name}: {e!r}") from e
+        return result
+
+    async def handle_help(self, guard: ExecutionGuard, target: str | None) -> str:
+        executors = guard.executors
+        if target is None or target == "tools":
+            return "\n".join([f"tools.{safe_name(executor.function.name)}: {executor.function.description}" for executor in executors.values() if executor.ptc and not executor.ptc_control])
+        if target == "session":
+            return "Session API:\n" + "\n".join([f"session.{api}" for api in apis])
+        if target.startswith("tools."):
+            bound_name = target[len("tools."):]
+            for executor in executors.values():
+                if executor.ptc and not executor.ptc_control and safe_name(executor.function.name) == bound_name:
+                    signature = build_tool_signature(executor.function)
+                    return signature.help_text()
+            return f"Tool {bound_name} not found"
+        if target.startswith("session."):
+            api_name = target[len("session."):]
+            if api_name not in apis:
+                return f"Session API {api_name} not found"
+            method = getattr(guard.session, api_name, None)
+            if not method:
+                return f"Session API {api_name} not found"
+            doc = inspect.getdoc(method) or "No documentation available."
+            return f"Session API {api_name}:\n{doc}"
+        return f"Unknown target {target}, try adding 'tools.' or 'session.' prefix."
+
+    async def handle_dir(self, guard: ExecutionGuard, target: str) -> list[str]:
+        executors = guard.executors
+        if target == "tools":
+            return sorted([safe_name(executor.function.name) for executor in executors.values() if executor.ptc and not executor.ptc_control])
+        if target == "session":
+            return sorted(apis)
+        return []
