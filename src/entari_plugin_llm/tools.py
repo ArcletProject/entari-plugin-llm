@@ -26,7 +26,7 @@ from agno.utils.schema import (
 )
 from arclet.entari import plugin
 from arclet.entari.plugin.model import Plugin, current_plugin
-from arclet.letoderea import Propagator, Subscriber
+from arclet.letoderea import Propagator, Subscriber, STOP
 from arclet.letoderea.scope import RegisterWrapper
 from arclet.letoderea.subscriber import CompileParam
 from docstring_parser import DocstringParam, parse
@@ -212,6 +212,7 @@ def process_jsonschema(name: str, params: list[CompileParam], param_docs: list[D
 class _ToolPropagator(Propagator):
     def __init__(self, tool_config: dict):
         self.tool_config = {k: v for k, v in tool_config.items() if not k.startswith("$")}
+        self.tool_name: str = self.tool_config.get("name") or ""
 
     def validate(self, subscriber: Subscriber) -> bool:
         doc = inspect.cleandoc(subscriber.__doc__ or "")
@@ -257,6 +258,7 @@ class _ToolPropagator(Propagator):
                 and v is not None
             },
         }
+        self.tool_name = tool_config["name"]
 
         # Automatically set show_result=True if stop_after_tool_call=True (unless explicitly set to False)
         if self.tool_config.get("stop_after_tool_call"):
@@ -293,10 +295,15 @@ class _ToolPropagator(Propagator):
         subscriber._attach_disposes(dispose_tool)
         available_functions[subscriber.id] = RegisteredTool(subscriber, function, plugin_id, plg)  # type: ignore
         logger.debug(f"Registered tool: {function.name}")
-        return False
+        return True
+
+    async def guard_tool_route(self, event: LLMToolEvent):
+        if event.target.name != self.tool_name:
+            return STOP
+        logger.debug(f"Calling tool: {self.tool_name} with args: {event.args or {}}")
 
     def compose(self):
-        yield lambda: None
+        yield self.guard_tool_route, True, 5
 
 
 @overload
@@ -338,8 +345,8 @@ def register(*args, **kwargs):
 
 @tools_pub.check
 def _register_tool(_, sub: Subscriber):
-    if sub.id not in available_functions:
-        _ToolPropagator({"external_execution": True}).validate(sub)
+    if sub.id not in available_functions and sub.__name__ != "_":
+        sub.propagate(_ToolPropagator({"external_execution": True}))
     return True
 
 
@@ -400,13 +407,8 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             if guard is not None:
                 registered.subscriber.propagate(guard, prepend=True, priority=10)
 
-        async def execute(context, tool_args, sub=registered.subscriber, tool_name=name):
-            logger.debug(f"Calling tool: {tool_name} with args: {tool_args}")
-            return await sub.handle(context, inner=True)
-
         fn = registered.function.model_copy()
         executors[name] = ToolExecutor(
-            execute=execute,
             function=fn,
             source="entari",
             plugin_id=registered.plugin_id,

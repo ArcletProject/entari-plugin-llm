@@ -81,7 +81,7 @@ async def response_gather(event: LLMResponseEvent, context: Contexts):
 
 @dataclass
 class ToolExecutor:
-    execute: Callable[[Contexts, dict[str, Any]], Awaitable[Any]]
+    # execute: Callable[[Contexts, dict[str, Any]], Awaitable[Any]]
     function: Function
     source: Literal["entari", "agno", "ptc"]
     ptc: bool = False
@@ -120,27 +120,27 @@ class ToolArgProviderFactory(ProviderFactory):
 
 @dataclass
 class LLMToolEvent:
+    target: Function
+    args: dict[str, Any]
     session: Session | None
     llm_session: SessionInfo | None
-    target: str = "$all"
-    args: dict[str, Any] | None = None
     executors: ToolExecutors | None = None
-
     providers = [
         provide(SessionInfo, call="$llm_session"),
+        provide(Function, call="$tool_target"),
         provide(ToolExecutors, call="$tool_executors"),
         *get_providers(MessageCreatedEvent),
         ToolArgProviderFactory(),
     ]
 
     async def gather(self, context: Contexts):
+        context["$tool_target"] = self.target
+        context["$tool_args"] = self.args
         if self.session:
             context[ITEM_ACCOUNT] = self.session.account
             context[ITEM_SESSION] = self.session
         if self.llm_session:
             context["$llm_session"] = self.llm_session
-        context["$tool_target"] = self.target
-        context["$tool_args"] = self.args
         if self.executors is not None:
             context["$tool_executors"] = self.executors
 
