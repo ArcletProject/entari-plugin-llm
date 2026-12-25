@@ -54,6 +54,7 @@ class LLMResponseEvent:
     session: Session
     llm_session: SessionInfo | None
     message: MessageChain
+    source: Literal["ptc", "llm"] = "llm"
 
     def check_result(self, value) -> Result[MessageChain | bool] | None:
         if isinstance(value, (MessageChain, bool)):
@@ -77,6 +78,7 @@ async def response_gather(event: LLMResponseEvent, context: Contexts):
     context[ITEM_SESSION] = event.session
     context["$llm_session"] = event.llm_session
     context["$response_message"] = event.message
+    context["$response_source"] = event.source
 
 
 @dataclass

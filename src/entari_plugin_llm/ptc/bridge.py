@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from datetime import time as datetime_time
@@ -9,53 +9,69 @@ from pathlib import Path
 from typing import Any
 
 from agno.exceptions import AgentRunException
-from arclet.entari.session import ITERATOR_METHODS
+from arclet.entari import MessageChain
+from arclet.entari.config import EntariConfig
+from arclet.entari.session import ITERATOR_METHODS, Session
 from arclet.letoderea import ExceptionEvent, on, post
 from arclet.letoderea.exceptions import ExitState, InnerHandlerException, _ExitException
-from satori.model import ModelBase
-from satori.client import ApiProtocol
+from satori.element import Element
+from satori.model import ChannelType, ModelBase
 
 from ..config import PTCConfig
 from ..event.base import JSON_TYPE, JSON_VALUE, LLMToolEvent
+from ..manager import LLMSessionManager
 from .naming import build_tool_signature, safe_name
-from .sandbox import ExecutionGuard
+from .sandbox import ExecutionAborted, ExecutionGuard
 
-STATIC_METHODS = frozenset(
-    {
-        "__init__",
-        "call_api",
-        "request_internal",
-    }
+FORBID_METHODS = frozenset(
+    {"__init__", "prompt", "stop", "_resolve", "friend_delete", "message_update", "message_edit", "user_channel_create"}
 )
-READONLY_GETTERS = frozenset(
-    {
-        "type",
-        "content",
-        "elements",
-        "quote",
-        "user",
-        "channel",
-        "guild",
-        "member"
-    }
-)
+READONLY_GETTERS = frozenset({"type", "content", "elements", "quote", "user", "channel", "guild", "member"})
 _GETTERS = {
-    "type": "str",
-    "content": "str",
-    "elements": "MessageChain",
-    "quote": "Quote",
-    "user": "User",
-    "channel": "Channel",
-    "guild": "Guild",
-    "member": "Member",
+    "type": "() -> str",
+    "content": "() -> str",
+    "elements": "() -> MessageChain",
+    "quote": "() -> Quote",
+    "user": "() -> User",
+    "channel": "() -> Channel",
+    "guild": "() -> Guild",
+    "member": "() -> Member",
 }
 READONLY_METHODS = frozenset(
-    {"message_get", "channel_get", "channel_list", "guild_member_get", "guild_member_list", "guild_role_list", "guild_list", "friend_list"}
+    {
+        "message_get",
+        "channel_get",
+        "channel_list",
+        "guild_member_get",
+        "guild_member_list",
+        "guild_role_list",
+        "guild_list",
+        "friend_list",
+    }
 )
-
-funcs = inspect.getmembers(ApiProtocol, predicate=lambda x: inspect.isfunction(x) or inspect.ismethod(x))
-apis = [name for name, func in funcs if name not in STATIC_METHODS]
-apis.append("internal")
+SESSION_SEND_ENABLE_METHODS = frozenset(
+    {"send", "send_message", "message_create", "update_message", "reaction_create", "edit_message"}
+)
+ALLOW_ADMIN_SESSION_API_METHODS = frozenset(
+    {
+        "message_delete",
+        "channel_create",
+        "channel_update",
+        "channel_delete",
+        "guild_member_kick",
+        "guild_member_mute",
+        "guild_member_role_set",
+        "guild_member_role_unset",
+        "guild_role_create",
+        "guild_role_update",
+        "guild_role_delete",
+        "reaction_delete",
+        "reaction_clear",
+    }
+)
+EFFECT_METHODS = SESSION_SEND_ENABLE_METHODS | ALLOW_ADMIN_SESSION_API_METHODS | {"execute", "send_private_message"}
+funcs = inspect.getmembers(Session, predicate=lambda x: inspect.isfunction(x) or inspect.ismethod(x))
+apis = [(name, func) for name, func in funcs if name not in FORBID_METHODS]
 
 
 def _normalize_json_value(value: Any) -> JSON_VALUE:
@@ -94,6 +110,15 @@ def _normalize_json_value(value: Any) -> JSON_VALUE:
 class PTCBridgeImpl:
     def __init__(self, config: PTCConfig) -> None:
         self.config = config
+        self._session_api_allows = {a[0] for a in apis}
+        if not config.session_send_enabled:
+            self._session_api_allows -= SESSION_SEND_ENABLE_METHODS
+        if not config.session_private_message_enabled:
+            self._session_api_allows -= {"send_private_message"}
+        if not config.allow_admin_session_apis:
+            self._session_api_allows -= ALLOW_ADMIN_SESSION_API_METHODS
+        if not config.allow_command_execute:
+            self._session_api_allows -= {"execute"}
 
     async def handle_tool_call(
         self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
@@ -183,21 +208,81 @@ class PTCBridgeImpl:
             if args or kwargs:
                 raise ValueError(f"Session API {name} is a read-only getter and does not accept arguments")
             result = getattr(guard.session, name, None)
+        elif name not in self._session_api_allows:
+            raise RuntimeError(f"Session API {name} is not allowed in the current configuration")
         else:
             method = getattr(guard.session, name, None)
             if not method:
                 raise ValueError(f"Session API {name} not found")
             try:
-                if method in READONLY_METHODS:
-                    if method in ITERATOR_METHODS:
-                        page = method(*args, **kwargs)
-                        data = await page.func(page.next_page)
-                        result = data.dump()
+                if name in EFFECT_METHODS and name != "send_private_message":
+                    guard.consume_side_effect()
+                if method in ITERATOR_METHODS:
+                    page = method(*args, **kwargs)
+                    data = await page.func(page.next_page)
+                    result = data.dump()
+                elif name in ("send", "send_message"):
+                    message: str | Iterable[str | Element] = args[0] if args else kwargs["message"]
+                    at_sender: bool = args[1] if len(args) > 1 else kwargs.get("at_sender", False)
+                    reply_to: bool = args[2] if len(args) > 2 else kwargs.get("reply_to", False)
+                    msg: MessageChain
+                    if isinstance(message, str):
+                        msg = (
+                            MessageChain(message)
+                            if EntariConfig._inited and not EntariConfig.instance.basic.str_as_message
+                            else MessageChain.of(message)
+                        )
+                    else:
+                        msg = MessageChain(message)
+                    result = await LLMSessionManager.deliver_response(
+                        guard.session,
+                        guard.llm_session,
+                        msg,
+                        source="ptc",
+                        ctx=guard.context,
+                        at_sender=at_sender,
+                        reply_to=reply_to,
+                    )
+                elif name == "send_private_message":
+                    message: str | Iterable[str | Element] = args[0] if args else kwargs["message"]
+                    user_id: str | None = args[1] if len(args) > 1 else kwargs.get("user_id", None)
+                    at_sender: bool = args[2] if len(args) > 2 else kwargs.get("at_sender", False)
+                    reply_to: bool = args[3] if len(args) > 3 else kwargs.get("reply_to", False)
+                    msg: MessageChain
+                    if isinstance(message, str):
+                        msg = (
+                            MessageChain(message)
+                            if EntariConfig._inited and not EntariConfig.instance.basic.str_as_message
+                            else MessageChain.of(message)
+                        )
+                    else:
+                        msg = MessageChain(message)
+                    session_user = guard.session.event.user
+                    is_requester = user_id is None or (
+                        session_user is not None and user_id == session_user.id
+                    )
+                    if not is_requester and not self.config.allow_arbitrary_private_messages:
+                        raise RuntimeError("Private messages are not allowed")
+
+                    guard.consume_side_effect()
+                    channel = guard.session.event.channel
+                    is_direct = channel is not None and channel.type == ChannelType.DIRECT
+                    if is_requester and is_direct:
+                        result = await LLMSessionManager.deliver_response(
+                            guard.session,
+                            guard.llm_session,
+                            msg,
+                            source="ptc",
+                            ctx=guard.context,
+                            at_sender=at_sender,
+                            reply_to=reply_to,
+                        )
                     else:
                         result = await method(*args, **kwargs)
                 else:
-                    # TODO: configurable allowed methods
                     result = await method(*args, **kwargs)
+            except ExecutionAborted:
+                raise
             except Exception as e:
                 raise RuntimeError(f"Error calling Session API {name}: {e!r}") from e
         return _normalize_json_value(result)
@@ -213,7 +298,7 @@ class PTCBridgeImpl:
                 ]
             )
         if target == "session":
-            methods = [(name, func.__doc__) for name, func in funcs if name not in STATIC_METHODS]
+            methods = [(name, func.__doc__) for name, func in funcs if name in self._session_api_allows]
             properties = [(name, _GETTERS[name]) for name in READONLY_GETTERS]
             return "Session API:\n" + "\n".join(
                 [f"session.{name}: {repr(doc) or 'No documentation available.'}" for name, doc in properties + methods]
@@ -234,8 +319,8 @@ class PTCBridgeImpl:
             if api_name in READONLY_GETTERS:
                 getter_type = _GETTERS.get(api_name, "Unknown type")
                 return f"Session API {api_name}: Read-only getter of type {getter_type}"
-            if api_name not in apis:
-                return f"Session API {api_name} not found"
+            if api_name not in self._session_api_allows:
+                return f"Session API {api_name} is not allowed in the current configuration"
             method = getattr(guard.session, api_name, None)
             if not method:
                 return f"Session API {api_name} not found"
@@ -254,5 +339,5 @@ class PTCBridgeImpl:
                 ]
             )
         if target == "session":
-            return sorted(apis + list(READONLY_GETTERS))
+            return sorted(list(self._session_api_allows) + list(READONLY_GETTERS))
         return []

@@ -71,8 +71,10 @@ def build_tool_signature(function: Function, used_names: set[str] | None = None)
     if schema.get("type") != "object" or "properties" not in schema:
         schema = {"type": "object", "properties": {}, "required": []}
 
-    properties: dict[str, Any] = schema.get("properties", {})
-    required: list[str] = schema.get("required", [])
+    # pyrefly: ignore[bad-assignment]
+    properties: dict = schema.get("properties", {})
+    # pyrefly: ignore[bad-assignment]
+    required: list = schema.get("required", [])
 
     def _handle_type(prop: dict[str, Any]) -> str:
         if "anyOf" in prop:

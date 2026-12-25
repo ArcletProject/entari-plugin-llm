@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 from agno.models.message import Message
-from arclet.entari import Image, MessageChain
+from arclet.entari import Image, MessageChain, Session
 from arclet.letoderea import Contexts, waterfall
 from entari_plugin_user import UserSession  # entari: plugin
 from satori.parser import unescape
@@ -149,7 +149,20 @@ class LLMSessionManager:
         return str(final_answer)
 
     @classmethod
-    async def send_answer(cls, session: UserSession, answer: str | None, ctx: Contexts) -> None:
+    async def deliver_response(cls, session: Session, llm_session: SessionInfo | None, message: MessageChain, *, source: Literal["ptc", "llm"] = "llm", ctx: Contexts | None = None, at_sender: bool = False, reply_to: bool = False) -> list | None:
+        """发送 LLM 回复，允许插件通过 LLMResponseEvent 替换或拦截。"""
+        if not message or str(message) == "[END_OF_RESPONSE]":
+            return
+        async for result in waterfall(LLMResponseEvent(session, llm_session, message, source=source), inherit_ctx=ctx):
+            value = result.value
+            if value is False:
+                return
+            if isinstance(value, MessageChain):
+                message = value
+        return await session.send(message, at_sender=at_sender, reply_to=reply_to)
+
+    @classmethod
+    async def send_answer(cls, session: UserSession, answer: str | None, ctx: Contexts, at_sender: bool = False, reply_to: bool = False) -> None:
         """发送 LLM 回复，允许插件通过 LLMResponseEvent 替换或拦截。"""
         if not answer or answer == "[END_OF_RESPONSE]":
             return
@@ -161,11 +174,4 @@ class LLMSessionManager:
         except Exception:
             message = MessageChain(answer)
 
-        async for result in waterfall(LLMResponseEvent(session.internal, info, message), inherit_ctx=ctx):
-            value = result.value
-            if value is False:
-                return
-            if isinstance(value, MessageChain):
-                message = value
-
-        await session.send(message)
+        await cls.deliver_response(session.internal, info, message, source="llm", ctx=ctx, at_sender=at_sender, reply_to=reply_to)
