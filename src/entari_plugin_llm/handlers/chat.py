@@ -1,6 +1,7 @@
 import random
 from collections import deque
 
+from agno.exceptions import ModelProviderError
 from arclet.entari import MessageChain, MessageCreatedEvent, Reply, metadata
 from arclet.entari.config import config_model_keys, config_model_validate
 from arclet.entari.event.api import SendResponse
@@ -63,7 +64,7 @@ async def run_conversation(
             quote_text=await format_quote_blockquote(session.session, reply) if reply else None,
         )
         await LLMSessionManager.send_answer(session, answer, ctx)
-    except ModelNotFoundError as e:
+    except (ModelNotFoundError, ModelProviderError) as e:
         await session.send(MessageChain(str(e)))
     return BLOCK
 

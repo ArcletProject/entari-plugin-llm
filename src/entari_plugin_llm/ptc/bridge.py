@@ -12,6 +12,7 @@ from agno.exceptions import AgentRunException
 from arclet.entari.session import ITERATOR_METHODS
 from arclet.letoderea import ExceptionEvent, on, post
 from arclet.letoderea.exceptions import ExitState, InnerHandlerException, _ExitException
+from satori.model import ModelBase
 from satori.client import ApiProtocol
 
 from ..config import PTCConfig
@@ -24,12 +25,32 @@ STATIC_METHODS = frozenset(
         "__init__",
         "call_api",
         "request_internal",
-        # "send",
-        # "send_message",
-        # "send_private_message",
-        # "update_message",
-        # "message_create",
     }
+)
+READONLY_GETTERS = frozenset(
+    {
+        "type",
+        "content",
+        "elements",
+        "quote",
+        "user",
+        "channel",
+        "guild",
+        "member"
+    }
+)
+_GETTERS = {
+    "type": "str",
+    "content": "str",
+    "elements": "MessageChain",
+    "quote": "Quote",
+    "user": "User",
+    "channel": "Channel",
+    "guild": "Guild",
+    "member": "Member",
+}
+READONLY_METHODS = frozenset(
+    {"message_get", "channel_get", "channel_list", "guild_member_get", "guild_member_list", "guild_role_list", "guild_list", "friend_list"}
 )
 
 funcs = inspect.getmembers(ApiProtocol, predicate=lambda x: inspect.isfunction(x) or inspect.ismethod(x))
@@ -48,6 +69,8 @@ def _normalize_json_value(value: Any) -> JSON_VALUE:
         return value.decode("utf-8", errors="replace")
     if isinstance(value, Path):
         return str(value)
+    if isinstance(value, ModelBase):
+        return _normalize_json_value(value.dump())
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
         try:
@@ -156,18 +179,27 @@ class PTCBridgeImpl:
     ) -> JSON_TYPE:
         if not guard.session:
             raise RuntimeError("No session available for this execution")
-        if name not in apis:
-            raise RuntimeError(f"Session API {name} not found")
-        method = getattr(guard.session, name, None)
-        if not method:
-            raise RuntimeError(f"Session API {name} not found")
-        try:
-            if method in ITERATOR_METHODS:
-                result = [i async for i in method(*args, **kwargs)]
-            else:
-                result = await method(*args, **kwargs)
-        except Exception as e:
-            raise RuntimeError(f"Error calling Session API {name}: {e!r}") from e
+        if name in READONLY_GETTERS:
+            if args or kwargs:
+                raise ValueError(f"Session API {name} is a read-only getter and does not accept arguments")
+            result = getattr(guard.session, name, None)
+        else:
+            method = getattr(guard.session, name, None)
+            if not method:
+                raise ValueError(f"Session API {name} not found")
+            try:
+                if method in READONLY_METHODS:
+                    if method in ITERATOR_METHODS:
+                        page = method(*args, **kwargs)
+                        data = await page.func(page.next_page)
+                        result = data.dump()
+                    else:
+                        result = await method(*args, **kwargs)
+                else:
+                    # TODO: configurable allowed methods
+                    result = await method(*args, **kwargs)
+            except Exception as e:
+                raise RuntimeError(f"Error calling Session API {name}: {e!r}") from e
         return _normalize_json_value(result)
 
     async def handle_help(self, guard: ExecutionGuard, target: str | None) -> str:
@@ -181,7 +213,11 @@ class PTCBridgeImpl:
                 ]
             )
         if target == "session":
-            return "Session API:\n" + "\n".join([f"session.{api}" for api in apis])
+            methods = [(name, func.__doc__) for name, func in funcs if name not in STATIC_METHODS]
+            properties = [(name, _GETTERS[name]) for name in READONLY_GETTERS]
+            return "Session API:\n" + "\n".join(
+                [f"session.{name}: {repr(doc) or 'No documentation available.'}" for name, doc in properties + methods]
+            )
         if target.startswith("tools."):
             bound_name = target[len("tools.") :]
             for executor in executors.values():
@@ -195,6 +231,9 @@ class PTCBridgeImpl:
             return f"Tool {bound_name} not found"
         if target.startswith("session."):
             api_name = target[len("session.") :]
+            if api_name in READONLY_GETTERS:
+                getter_type = _GETTERS.get(api_name, "Unknown type")
+                return f"Session API {api_name}: Read-only getter of type {getter_type}"
             if api_name not in apis:
                 return f"Session API {api_name} not found"
             method = getattr(guard.session, api_name, None)
@@ -215,5 +254,5 @@ class PTCBridgeImpl:
                 ]
             )
         if target == "session":
-            return sorted(apis)
+            return sorted(apis + list(READONLY_GETTERS))
         return []
