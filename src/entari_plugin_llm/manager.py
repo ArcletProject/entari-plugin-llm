@@ -149,7 +149,17 @@ class LLMSessionManager:
         return str(final_answer)
 
     @classmethod
-    async def deliver_response(cls, session: Session, llm_session: SessionInfo | None, message: MessageChain, *, source: Literal["ptc", "llm"] = "llm", ctx: Contexts | None = None, at_sender: bool = False, reply_to: bool = False) -> list | None:
+    async def deliver_response(
+        cls,
+        session: Session,
+        llm_session: SessionInfo | None,
+        message: MessageChain,
+        *,
+        source: Literal["ptc", "llm"] = "llm",
+        ctx: Contexts | None = None,
+        at_sender: bool = False,
+        reply_to: bool = False,
+    ) -> list | None:
         """发送 LLM 回复，允许插件通过 LLMResponseEvent 替换或拦截。"""
         if not message or str(message) == "[END_OF_RESPONSE]":
             return
@@ -162,7 +172,9 @@ class LLMSessionManager:
         return await session.send(message, at_sender=at_sender, reply_to=reply_to)
 
     @classmethod
-    async def send_answer(cls, session: UserSession, answer: str | None, ctx: Contexts, at_sender: bool = False, reply_to: bool = False) -> None:
+    async def send_answer(
+        cls, session: UserSession, answer: str | None, ctx: Contexts, at_sender: bool = False, reply_to: bool = False
+    ) -> None:
         """发送 LLM 回复，允许插件通过 LLMResponseEvent 替换或拦截。"""
         if not answer or answer == "[END_OF_RESPONSE]":
             return
@@ -174,4 +186,6 @@ class LLMSessionManager:
         except Exception:
             message = MessageChain(answer)
 
-        await cls.deliver_response(session.internal, info, message, source="llm", ctx=ctx, at_sender=at_sender, reply_to=reply_to)
+        await cls.deliver_response(
+            session.internal, info, message, source="llm", ctx=ctx, at_sender=at_sender, reply_to=reply_to
+        )

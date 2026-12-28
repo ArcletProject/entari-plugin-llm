@@ -1,11 +1,14 @@
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
+from contextvars import ContextVar
 from typing import Any, Literal, TypeVar, cast, overload
+from uuid import uuid4
 
 from agno.agent import Agent
 from agno.db.sqlite import AsyncSqliteDb
 from agno.models.message import Message
+from agno.run import RunContext
 from agno.run.agent import RunContentEvent, RunErrorEvent, RunEvent, RunOutput, RunOutputEvent
 from agno.run.base import RunStatus
 from arclet.entari import Session, add_service, local_data
@@ -21,8 +24,6 @@ from .image_memory import remember_image
 from .memory import build_memory_manager
 from .model_factory import create_model
 from .pricing import resolve_metrics_cost
-from .ptc.bridge import PTCBridgeImpl
-from .ptc.session_runtime import PTCRuntime, get_ptc_runtime, set_ptc_runtime
 from .response import GenericResponse
 from .runtime import ToolExecutors, run_llm_tools
 from .sessions import AgnoSessionStore, SessionInfo
@@ -31,6 +32,7 @@ from .tools import get_agno_tools
 
 TOutput = TypeVar("TOutput")
 OutputType = Literal["json_object"] | type[Any] | dict[str, Any]
+current_run_context: ContextVar[RunContext | None] = ContextVar("entari_plugin_llm_run_context", default=None)
 
 
 class _RunAborted(Exception):
@@ -257,8 +259,25 @@ class LLMService(Service):
             agent_kwargs["pre_hooks"] = [strip_history_media]
 
         agent = Agent(**agent_kwargs)
+        run_context = (
+            RunContext(
+                run_id=str(uuid4()),
+                session_id=llm_session.session_id,
+                user_id=str(llm_session.user_id),
+            )
+            if llm_session is not None
+            else None
+        )
         run_stream = self._stream_agent(
-            agent, message, executors, llm_session, session, ctx, model_config, dispatch_content=stream
+            agent,
+            message,
+            executors,
+            llm_session,
+            session,
+            ctx,
+            model_config,
+            run_context,
+            dispatch_content=stream,
         )
         if stream:
             result: GenericResponse[Any]
@@ -397,12 +416,43 @@ class LLMService(Service):
         session: Session | None,
         ctx: Contexts | None,
         model_config: ScopedModel,
+        run_context: RunContext | None,
+        *,
+        dispatch_content: bool,
+    ) -> AsyncIterator[RunOutputEvent | RunOutput]:
+        token = current_run_context.set(run_context)
+        try:
+            async for event in self._stream_agent_events(
+                agent,
+                message,
+                executors,
+                llm_session,
+                session,
+                ctx,
+                model_config,
+                run_context,
+                dispatch_content=dispatch_content,
+            ):
+                yield event
+        finally:
+            current_run_context.reset(token)
+
+    async def _stream_agent_events(
+        self,
+        agent: Agent,
+        message: str | list[Message],
+        executors: ToolExecutors,
+        llm_session: SessionInfo | None,
+        session: Session | None,
+        ctx: Contexts | None,
+        model_config: ScopedModel,
+        run_context: RunContext | None,
         *,
         dispatch_content: bool,
     ) -> AsyncIterator[RunOutputEvent | RunOutput]:
         stream = cast(
             AsyncGenerator[RunOutputEvent | RunOutput, None],
-            agent.arun(message, stream=True, stream_events=True, yield_run_output=True),
+            agent.arun(message, stream=True, stream_events=True, yield_run_output=True, run_context=run_context),
         )
         stream = self._consume_run(
             stream,
@@ -439,6 +489,7 @@ class LLMService(Service):
                     stream=True,
                     stream_events=True,
                     yield_run_output=True,
+                    run_context=run_context,
                 ),
             )
             stream = self._consume_run(
@@ -478,16 +529,19 @@ class LLMService(Service):
         return response
 
     async def launch(self, manager: Launart) -> None:
+        from .ptc.bridge import PTCBridgeImpl
+        from .ptc.session_runtime import PTCRuntime, get_ptc_runtime, set_ptc_runtime
+
         async with self.stage("preparing"):
             self.start_time = time.time()
             db_path = local_data.get_data_file("entari_plugin_llm", "agno.db")
-            self._db = AsyncSqliteDb(db_file=str(db_path))
+            db = self._db = AsyncSqliteDb(db_file=str(db_path))
             # Agno 只在 OS app 中调用 _create_all_tables()；普通会话/run 表因为
             # 各自传了 create_table_if_not_found=True 会自动创建，但 memories
             # 表不会。缺失时 upsert_user_memory() 会静默丢弃写入，所以这里
             # 主动补齐（幂等）。
-            await self._db._create_all_tables()
-            self._sessions = AgnoSessionStore(self._db, self.id)
+            await db._create_all_tables()
+            self._sessions = AgnoSessionStore(db, self.id)
             if _conf.ptc.code_execution_enabled:
                 rtm = PTCRuntime(_conf.ptc, PTCBridgeImpl(_conf.ptc))
                 set_ptc_runtime(rtm)

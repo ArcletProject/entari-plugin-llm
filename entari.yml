@@ -79,13 +79,14 @@ plugins:
       ::image_vision: {}
       ::deepseek_web:
         api_key: ${{ env.DEEPSEEK_API_KEY }}
-      ::agno.tools.calculator.CalculatorTools: {}
+        $allowed_callers: [programmatic, direct]
+      ::agno.tools.calculator.CalculatorTools:
+        $allowed_callers: [programmatic, direct]
       ::no_reply: {}
       ::chat_history:
+        $allowed_callers: [programmatic, direct]
         $call_limit: 3
       ::ptc: {}
-      ::webpage_processor:
-        $allowed_callers: [programmatic]
     memory:
       enabled: true
     ptc:

@@ -30,10 +30,11 @@ class ToolSignature:
         for param in self.params[len(args) :]:
             if param.bound_name in kwargs:
                 bound_args[param.bound_name] = kwargs[param.bound_name]
-            elif not param.required:
+            elif not param.required and param.default_repr is not None:
                 bound_args[param.bound_name] = eval(param.default_repr)  # type: ignore
             else:
-                raise TypeError(f"Missing required argument: {param.wire_name}")
+                if param.required:
+                    raise TypeError(f"Missing required argument: {param.wire_name}")
         return bound_args
 
     def help_text(self) -> str:

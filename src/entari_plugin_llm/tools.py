@@ -11,12 +11,14 @@ import importlib
 import inspect
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from threading import Lock
 from typing import Any, overload
 
 from agno.exceptions import AgentRunException
+from agno.run import RunContext
 from agno.tools import Function, Toolkit
-from agno.tools.function import _warn_hidden_media
+from agno.tools.function import FunctionCall, FunctionExecutionResult, _warn_hidden_media
 from agno.utils.json_schema import get_json_schema
 from agno.utils.schema import (
     AGNO_INJECTED_PARAMS,
@@ -166,7 +168,7 @@ def _resolve_entari_callers(
     )
     available = {registered.function.name for registered in candidates}
     if rule.per_tool:
-        unknown = set(rule.per_tool) - available
+        unknown = set(rule.per_tool or {}) - available
         if unknown:
             raise ValueError(f"{path}: unknown $allowed_callers tool name(s): {', '.join(sorted(unknown))}")
 
@@ -206,10 +208,57 @@ def _validate_programmatic_tools(
         raise ValueError(f"ptc.programmatic_tools: unknown tool {name!r}")
 
 
+def _resolve_agno_callers(
+    path: str,
+    config: dict[str, Any],
+    functions: list[Function],
+    *,
+    programmatic_tools: set[str],
+    ptc_active: bool,
+) -> dict[str, frozenset[str]]:
+    if not ptc_active:
+        return {function.name: frozenset({"direct"}) for function in functions}
+
+    rule = (
+        parse_allowed_callers(config["$allowed_callers"], path)
+        if "$allowed_callers" in config
+        else AllowedCallersRule()
+    )
+    available = {function.name for function in functions}
+    unknown = set(rule.per_tool or {}) - available
+    if unknown:
+        raise ValueError(f"{path}: unknown $allowed_callers tool name(s): {', '.join(sorted(unknown))}")
+
+    resolved: dict[str, frozenset[str]] = {}
+    for function in functions:
+        callers = set(rule.callers_for(function.name))
+        if function.name in programmatic_tools:
+            callers.add("programmatic")
+        if "programmatic" in callers and (
+            function.stop_after_tool_call
+            or function.requires_confirmation
+            or function.requires_user_input
+            or function.external_execution
+            or function.approval_type
+        ):
+            raise ValueError(f"{path}: pause/stop tool {function.name!r} cannot be authorized for programmatic calls")
+        resolved[function.name] = frozenset(callers)
+    return resolved
+
+
+def _ensure_agno_function_schema(function: Function) -> None:
+    if (
+        function.entrypoint is not None
+        and not function.skip_entrypoint_processing
+        and function.parameters == {"type": "object", "properties": {}, "required": []}
+    ):
+        function.process_entrypoint()
+
+
 def _merge_ptc_instructions(
     executors: ToolExecutors,
     tools: list[Toolkit | Function],
-    hidden: list[RegisteredTool],
+    hidden: Iterable[RegisteredTool | Function],
     *,
     prefer_programmatic: bool = False,
 ) -> None:
@@ -224,8 +273,9 @@ def _merge_ptc_instructions(
         seen.add(PREFER_PTC_INSTRUCTION)
         additions.append(PREFER_PTC_INSTRUCTION)
     for item in hidden:
-        instruction = item.function.instructions
-        if item.function.add_instructions and instruction and instruction not in seen:
+        function = item.function if isinstance(item, RegisteredTool) else item
+        instruction = function.instructions
+        if function.add_instructions and instruction and instruction not in seen:
             seen.add(instruction)
             additions.append(instruction)
     if not additions:
@@ -239,6 +289,28 @@ def _merge_ptc_instructions(
         if isinstance(tool, Function) and tool.name == "ptc_execute":
             tools[index] = function
             break
+
+
+@lru_cache(4096)
+def is_async_callable(callback: Any) -> bool:
+    return inspect.iscoroutinefunction(callback) or inspect.isasyncgenfunction(callback)
+
+
+def _make_agno_executor(function: Function):
+
+    async def execute(context: RunContext, arguments: dict[str, Any]) -> FunctionExecutionResult:
+        _prepared = function.model_copy()
+        _prepared._run_context = context
+        call = FunctionCall(function=_prepared, arguments=arguments)
+        hooks = (function.pre_hook, function.post_hook, *(function.tool_hooks or []))
+        use_async = is_async_callable(function.entrypoint) or any(
+            is_async_callable(hook) for hook in hooks if hook is not None
+        )
+        if use_async:
+            return await call.aexecute()
+        return await asyncio.to_thread(call.execute)
+
+    return execute
 
 
 def load_tools(configured_tools: dict[str, dict[str, Any]]) -> None:
@@ -382,14 +454,14 @@ class _ToolPropagator(Propagator):
                 and v is not None
             },
         }
-        self.tool_name = tool_config["name"]
+        self.tool_name = self.tool_config.get("name", subscriber.__name__)
 
         # Automatically set show_result=True if stop_after_tool_call=True (unless explicitly set to False)
         if self.tool_config.get("stop_after_tool_call"):
             if "show_result" not in self.tool_config or self.tool_config.get("show_result") is None:
                 tool_config["show_result"] = True
 
-        function = Function(**tool_config)
+        function = Function(**tool_config)  # type: ignore
         plg = current_plugin.get(None)
         plugin_id = plg.id if plg else subscriber.callable_target.__module__
 
@@ -480,6 +552,7 @@ def _register_tool(_, sub: Subscriber):
 def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Function], ToolExecutors]:
     excluded = exclude or set()
     tools: list[Toolkit | Function] = []
+    agno_toolkits: list[tuple[str, dict[str, Any], Toolkit, list[Function]]] = []
     tool_owners: dict[str, str] = {}
     agno_names: set[str] = set()
     for path, toolkit_type in agno_tool_types.items():
@@ -498,6 +571,7 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
         for function in functions:
             if function.name in excluded:
                 continue
+            _ensure_agno_function_schema(function)
             if function.name in PTC_CONTROL_TOOL_NAMES:
                 raise ValueError(f"Tool name {function.name!r} is reserved for PTC control tools")
             if function.name in tool_owners:
@@ -508,7 +582,7 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
             agno_names.add(function.name)
 
         prepare_agno_functions(functions, path, config.get("$call_limit"))
-        tools.append(toolkit)
+        agno_toolkits.append((path, config, toolkit, list(functions)))
 
     guards = {}
     plugin_configs: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -578,6 +652,32 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
                 )
             )
 
+    agno_executors: ToolExecutors = {}
+    hidden_agno: list[Function] = []
+    for path, config, toolkit, functions in agno_toolkits:
+        callers_by_agno_name = _resolve_agno_callers(
+            path,
+            config,
+            functions,
+            programmatic_tools=programmatic_tools,
+            ptc_active=ptc_active,
+        )
+        for function in functions:
+            callers = callers_by_agno_name[function.name]
+            if "programmatic" in callers:
+                agno_executors[function.name] = ToolExecutor(
+                    function=function,
+                    toolkit=path,
+                    allowed_callers=callers,
+                    agno_execute=_make_agno_executor(function),
+                )
+            if callers == frozenset({"programmatic"}):
+                hidden_agno.append(function)
+                toolkit.functions.pop(function.name, None)
+                toolkit.async_functions.pop(function.name, None)
+        if toolkit.functions or toolkit.async_functions:
+            tools.append(toolkit)
+
     hidden: list[RegisteredTool] = []
     for registered in entari_tools:
         name = registered.function.name
@@ -588,7 +688,6 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
         )
         executors[name] = ToolExecutor(
             function=fn,
-            source="entari",
             plugin_id=registered.plugin_id,
             toolkit=None,
             allowed_callers=callers,
@@ -600,6 +699,12 @@ def get_agno_tools(exclude: set[str] | None = None) -> tuple[list[Toolkit | Func
         if "programmatic" in callers and "direct" not in callers and not is_control:
             hidden.append(registered)
 
+    executors.update(agno_executors)
     if ptc_active:
-        _merge_ptc_instructions(executors, tools, hidden, prefer_programmatic=prefer_programmatic)
+        _merge_ptc_instructions(
+            executors,
+            tools,
+            [*hidden, *hidden_agno],
+            prefer_programmatic=prefer_programmatic,
+        )
     return tools, executors

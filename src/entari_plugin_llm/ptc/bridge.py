@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 from collections.abc import Iterable, Mapping
@@ -7,8 +8,11 @@ from datetime import time as datetime_time
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from agno.exceptions import AgentRunException
+from agno.exceptions import AgentRunException, RunCancelledException
+from agno.run import RunContext
+from agno.tools.function import ToolResult
 from arclet.entari import MessageChain
 from arclet.entari.config import EntariConfig
 from arclet.entari.session import ITERATOR_METHODS, Session
@@ -19,7 +23,9 @@ from satori.model import ChannelType, ModelBase
 
 from ..config import PTCConfig
 from ..event.base import JSON_TYPE, JSON_VALUE, LLMToolEvent
+from ..log import logger
 from ..manager import LLMSessionManager
+from ..service import current_run_context
 from .naming import build_tool_signature, safe_name
 from .sandbox import ExecutionAborted, ExecutionGuard
 
@@ -120,6 +126,17 @@ class PTCBridgeImpl:
         if not config.allow_command_execute:
             self._session_api_allows -= {"execute"}
 
+    def _check_result_size(self, name: str, data: JSON_VALUE) -> None:
+        try:
+            result_bytes = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError) as error:
+            raise RuntimeError(f"Tool {name} returned a non-JSON-compatible result") from error
+        if self.config.max_result_bytes is not None and result_bytes > self.config.max_result_bytes:
+            raise RuntimeError(
+                f"Tool {name} returned result exceeding max_result_bytes "
+                f"({result_bytes} > {self.config.max_result_bytes})"
+            )
+
     async def handle_tool_call(
         self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
     ) -> JSON_TYPE:
@@ -132,6 +149,45 @@ class PTCBridgeImpl:
             ):
                 signature = build_tool_signature(executor.function)
                 tool_args = signature.bind(tuple(args), kwargs)
+                if executor.agno_execute:
+                    context = current_run_context.get() or RunContext(
+                        run_id=str(uuid4()),
+                        session_id=guard.llm_session.session_id if guard.llm_session is not None else "",
+                        user_id=str(guard.llm_session.user_id) if guard.llm_session is not None else None,
+                    )
+                    try:
+                        outcome = await executor.agno_execute(context, tool_args)
+                    except RunCancelledException:
+                        guard.abort()
+                        raise asyncio.CancelledError from None
+                    except AgentRunException:
+                        raise
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        logger.exception(f"Agno PTC tool {executor.function.name} failed")
+                        raise RuntimeError(
+                            f"Agno tool {executor.function.name} failed ({type(error).__name__})"
+                        ) from None
+                    if outcome.status != "success":
+                        raise RuntimeError(
+                            getattr(outcome, "error", None) or f"Agno tool {executor.function.name} failed"
+                        )
+                    result = outcome.result
+                    has_media = outcome.images or outcome.videos or outcome.audios or outcome.files
+                    if isinstance(result, ToolResult):
+                        has_media = has_media or result.images or result.videos or result.audios or result.files
+                        result = result.content
+                    data = _normalize_json_value(result)
+                    if has_media:
+                        note = "Media attachments were omitted from the PTC result."
+                        if isinstance(data, str):
+                            data = f"{data}\n\n[{note}]"
+                        else:
+                            data = {"content": data, "media_note": note}
+                    self._check_result_size(executor.function.name, data)
+                    return data
+
                 tool_event = LLMToolEvent(
                     session=guard.session,
                     llm_session=guard.llm_session,
@@ -141,7 +197,7 @@ class PTCBridgeImpl:
                 )
                 task = post(tool_event, inherit_ctx=guard.context, validate=True)
 
-                exc = None
+                exc: BaseException | None = None
 
                 @on(ExceptionEvent, once=True)
                 async def handle_exception(event: ExceptionEvent):
@@ -153,20 +209,21 @@ class PTCBridgeImpl:
                 result = await task
 
                 if result:
-                    ok, data = self._serialize_result(result.value)
-                elif exc:
-                    ok, data = self._serialize_result(exc)
+                    data = self._serialize_result(result.value)
+                    self._check_result_size(executor.function.name, data)
+                    return data
+                if exc:
+                    if isinstance(exc, InnerHandlerException):
+                        exc = exc.args[0]
+                    if isinstance(exc, RunCancelledException):
+                        guard.abort()
+                        raise asyncio.CancelledError from None
+                    if not isinstance(exc, (AgentRunException, asyncio.CancelledError)):
+                        logger.exception(f"Agno PTC tool {executor.function.name} failed")
+                        raise RuntimeError(f"Agno tool {executor.function.name} failed: {exc!r}") from None
+                    raise exc
                 else:
-                    ok, data = False, "Tool execution returned no result"
-                if not ok:
-                    raise RuntimeError(data)
-                result_bytes = len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
-                if self.config.max_result_bytes is not None and result_bytes > self.config.max_result_bytes:
-                    raise RuntimeError(
-                        f"Tool {executor.function.name} returned result exceeding max_result_bytes "
-                        f"({result_bytes} > {self.config.max_result_bytes})"
-                    )
-                return data
+                    raise RuntimeError("Tool execution returned no result")
 
         if any(
             not executor.ptc_control and safe_name(executor.function.name) == name for executor in executors.values()
@@ -174,30 +231,21 @@ class PTCBridgeImpl:
             raise RuntimeError(f"Tool {name} is not authorized for programmatic calls")
         raise RuntimeError(f"Tool {name} not found")
 
-    def _serialize_result(self, result: Any) -> tuple[bool, JSON_VALUE]:
+    def _serialize_result(self, result: Any) -> JSON_VALUE:
         if isinstance(result, (str, int, float, bool, type(None))):
-            return True, result
+            return result
         if isinstance(result, ExitState):
             data = "已结束对话" if result is ExitState.stop else "Tool requested to stop the agent run"
-            return True, data
+            return data
         if isinstance(result, _ExitException):
             if result.args[1]:
-                return False, f"Tool requested to stop the agent run with message: {result.args[1]}"
-            return True, result.args[0] if result.args else None
-        if isinstance(result, Exception):
-            if isinstance(result, AgentRunException):
-                return False, f"AgentRunException: {result}"
-            if isinstance(result, InnerHandlerException):
-                e = result.args[0]
-                if isinstance(e, AgentRunException):
-                    return False, f"AgentRunException: {e}"
-                result = e
-            return False, f"Exception: {result}"
+                raise RuntimeError(f"Tool requested to stop the agent run with message: {result.args[1]}")
+            return result.args[0] if result.args else None
         if isinstance(result, list):
-            return True, [self._serialize_result(item)[1] for item in result]
+            return [self._serialize_result(item) for item in result]
         if isinstance(result, dict):
-            return True, {key: self._serialize_result(value)[1] for key, value in result.items()}
-        return True, str(result)
+            return {key: self._serialize_result(value) for key, value in result.items()}
+        return str(result)
 
     async def handle_session_call(
         self, guard: ExecutionGuard, name: str, args: list[Any], kwargs: dict[str, Any]
@@ -258,9 +306,7 @@ class PTCBridgeImpl:
                     else:
                         msg = MessageChain(message)
                     session_user = guard.session.event.user
-                    is_requester = user_id is None or (
-                        session_user is not None and user_id == session_user.id
-                    )
+                    is_requester = user_id is None or (session_user is not None and user_id == session_user.id)
                     if not is_requester and not self.config.allow_arbitrary_private_messages:
                         raise RuntimeError("Private messages are not allowed")
 

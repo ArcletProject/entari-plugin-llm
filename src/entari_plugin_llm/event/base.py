@@ -2,7 +2,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeAlias
 
+from agno.run import RunContext
 from agno.tools import Function
+from agno.tools.function import FunctionExecutionResult
 from arclet.entari import MessageChain, MessageCreatedEvent, Session
 from arclet.entari.const import ITEM_ACCOUNT, ITEM_SESSION
 from arclet.letoderea import Contexts, Param, Provider, ProviderFactory, Result, define, provide
@@ -81,16 +83,15 @@ async def response_gather(event: LLMResponseEvent, context: Contexts):
     context["$response_source"] = event.source
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ToolExecutor:
-    # execute: Callable[[Contexts, dict[str, Any]], Awaitable[Any]]
     function: Function
-    source: Literal["entari", "agno", "ptc"]
     allowed_callers: frozenset[str] = frozenset({"direct"})
     ptc_control: bool = False
     plugin_id: str | None = None
     toolkit: str | None = None
     call_guard: Callable[[], Awaitable[None]] | None = None
+    agno_execute: Callable[[RunContext, dict[str, Any]], Awaitable[FunctionExecutionResult]] | None = None
 
 
 ToolExecutors: TypeAlias = dict[str, ToolExecutor]
