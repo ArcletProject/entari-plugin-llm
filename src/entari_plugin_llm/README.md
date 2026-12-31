@@ -9,14 +9,22 @@ entari-plugin-llm 是一个用于 Entari 框架的 LLM（大语言模型）插�
 - 基于 Agno 原生适配器的聊天能力（支持流式与非流式）。
 - 支持“函数调用”机制（Tool Call），可以把插件内的订阅函数自动注册为 LLM 可调用的工具。
 - 会话与上下文持久化（使用 Agno 的 SQLite 会话存储）。
+- 可选的数据库聊天记录与 `chat_history` 工具，支持按时间、消息 ID 和引用查询当前频道记录。
 - 支持视觉（image）输入的模型调用（可通过 `vision` 显式声明）。
 - 支持 Agno 原生 Skills：按模型或全局启用，`auto` 按需加载，`always` 直接注入格式约束。
+- 支持程序化工具调用（PTC）：在隔离的 WASM Python 环境中组合已授权工具，并可按开关访问当前会话 API。
 - 兼容旧版 LiteLLM 风格的 `provider/model` 模型名，升级后配置无需立即改写。
 - 可配置的模型/提示/工具调用策略，通过 `Config` 加载与热重载（ConfigReload）。
 
 ## 要求
 
 - Python >= 3.11
+- PTC 沙箱需要 Python >= 3.12，并需单独安装可选依赖：
+
+  ```bash
+  pip install "entari-plugin-llm[ptc]"
+  ```
+
 - 依赖见 `pyproject.toml` 中的 `dependencies`（推荐使用 pdm 或 uv 等现代包管理器）。
 - 核心依赖已包含 `openai`，因此 OpenAI 以及所有 OpenAI 兼容端点开箱可用。
 - 其他原厂 SDK 按需安装：
@@ -205,11 +213,39 @@ entari_plugin_llm:
 ```
 
 - 记忆按会话所有者隔离：私聊按用户，群聊按 `平台:频道ID`——也就是**同一个群共享一份记忆**。
+- 对话会话也按相同规则归属：私聊按用户隔离，群聊同一频道共享会话、模型设置和历史；同一所有者的对话会串行处理。插件不会额外把群聊中的旁观消息缓存在内存并自动注入上下文；需要查询频道消息时可启用下方的聊天记录功能。
 - `auto` 模式每轮会多一次后台 LLM 调用用于抽取记忆；群聊消息多时建议给 `memory.model` 配一个便宜的小模型。
 - 注入时只取最近 `max_memories` 条，数据库中的记忆不会被删除。
 - 会话清理在启动时执行一次，之后每 6 小时检查一次；删除过期会话时同步清理当前会话指针和模型设置。
 - `strip_history_media` 只处理历史消息；当前消息的图片仍会正常传给视觉模型。历史图片第一次被清理时会永久替换为文字，避免下一轮再次下载过期链接。如果模型之前通过视觉工具识别过这张图，会用 `[历史图片: 描述]` 代替占位文字（描述缓存在 `.entari/data/entari_plugin_llm/image_descriptions.json`，最多保留 500 条）。
 - `silent_reply` 只对“没有被 @ / 没有回复机器人”的触发生效（例如按概率插话）；明确叫到机器人时仍然必须回复。
+
+### 聊天记录与历史查询
+
+聊天记录与 Agno 对话历史、长期记忆是分开的功能，默认关闭。启用后会把收到的消息、机器人发出的消息及撤回状态写入 `entari-plugin-database` 使用的数据库；记录按机器人账号、平台、适配器和频道隔离。
+
+```yaml
+entari_plugin_llm:
+  chatlog_enabled: true
+  # 可选：手动配置工具并调整调用次数
+  tools:
+    ::chat_history:
+      $call_limit: 3
+      $allowed_callers: [direct, programmatic]
+```
+
+开启 `chatlog_enabled` 后，如果没有显式配置 `::chat_history`，插件会自动加载该工具，并默认限制每轮最多调用 3 次。它只查询当前会话所在频道的记录，支持以下用法：
+
+下面的 `tools.chat_history(...)` 示例用于已启用 PTC、且 `chat_history` 已获 `programmatic` 授权的沙箱代码；普通 Tool Call 仍由模型直接调用该工具。
+
+```python
+await tools.chat_history(minutes=10, limit=20)  # 最近 10 分钟
+await tools.chat_history(limit=20)               # 最近 20 条
+await tools.chat_history(message_id=123)         # 按记录中的本地 ID 查询该消息及前后文
+await tools.chat_history(quote=True)             # 查询当前消息所引用的记录及前后文
+```
+
+查询结果包含本地消息 ID（如 `#123`），后续可用 `message_id` 定位；引用查询依赖引用消息已被记录。撤回消息会保留撤回标记，但常规历史查询不会返回其正文。聊天记录功能不会自动回填启用前的消息。
 
 ### 扩展接口
 
@@ -237,6 +273,8 @@ async def replace_reply(event: LLMResponseEvent):
 
 - `LLMCollectVariableEvent` 提供 `session`、`llm_session`、`user_message`，其中 `instructions` 会拼接到本次系统提示词中。
 - `LLMResponseEvent.message` 是即将发送的 `MessageChain`；该事件在普通对话与 `/llm ask` 两条路径上都会触发。
+- `LLMToolEvent` 在工具调用时分发，包含目标工具、参数、会话和可用执行器；其他插件可以订阅它以观察或按事件返回值处理工具调用。
+- Agno 运行期间的生命周期事件通过 `entari_plugin_llm.event.agent` 发布为 `AgentEvent`，携带原始 Agno 事件及可用的会话、模型配置上下文。大多数事件是通知；`reasoning_step` 和 `output_model_response_completed` 支持 waterfall，`pre_hook_started` 与 `tool_call_error` 使用 post 语义。
 - 包顶层还导出了 `supports_vision`、`get_model_config`、`resolve_session_owner`、`SessionInfo`、`SessionLocks` 与 `owner_lock_key`，供外部插件判断视觉能力、读取模型配置或复用会话锁。
 
 ### 额外参数
@@ -284,6 +322,54 @@ resp = await llm.generate("Hello world")
   `deepseek_fetch`（抓取单个链接并以 Markdown 返回正文）。两者均调用 `https://api.deepseek.com`
   的官方 Search / Fetch API，失败时会把错误信息作为工具结果返回给模型。
 
+### 程序化工具调用（PTC）
+
+PTC 允许模型把多个工具调用组织成一段 Python，在 Eryx WASM 沙箱中执行；中间结果可留在变量中，不必逐次放回模型上下文。沙箱通过 `tools` 与 `session` 异步 facade 访问宿主工具和当前会话，不直接执行在插件宿主的 Python 进程中。PTC 需要 Python >= 3.12 和上面的 `[ptc]` 可选依赖；插件其余功能仍可在 Python >= 3.11 下使用。
+
+```yaml
+entari_plugin_llm:
+  ptc:
+    code_execution_enabled: true
+    prefer_programmatic_calling: true
+    # 全局便捷白名单：增加 programmatic 权限，但不移除 direct 权限
+    programmatic_tools:
+      - chat_history
+    # 以下副作用默认均关闭，按需单独启用
+    session_send_enabled: false
+    session_private_message_enabled: false
+    allow_arbitrary_private_messages: false
+    allow_admin_session_apis: false
+    allow_command_execute: false
+
+  tools:
+    ::deepseek_web:
+      api_key: ${{ env.DEEPSEEK_API_KEY }}
+      $allowed_callers:
+        # 仅允许在 PTC 沙箱中调用；不会作为普通模型工具暴露
+        deepseek_search: [programmatic]
+        # 两种调用方式都允许
+        deepseek_fetch: [direct, programmatic]
+```
+
+启用 `code_execution_enabled` 后会自动加载控制工具 `ptc_execute` 和 `ptc_reset`，无需手动添加 `::ptc`。模型通过 `ptc_execute` 提交代码；代码支持顶层 `await`，用 `print(...)` 输出结果。例如：
+
+```python
+results = await tools.deepseek_search(query="Entari framework")
+print(results)
+print(await tools.help("tools.deepseek_search"))
+print(await session.help("session.content"))
+```
+
+`tools` 中的名字沿用工具本身的名称；通过 `await tools.dir()` / `await tools.help(...)` 可查看当前可用工具，通过 `await session.dir()` / `await session.help(...)` 可查看当前会话 API。PTC 沙箱会按 LLM 会话保留变量；`ptc_reset` 会清除该沙箱中的变量、导入和状态。
+
+工具调用权限由工具配置中的 `$allowed_callers` 控制，值可以是适用于该配置下所有工具的调用者列表，也可以是逐工具映射。调用者可设为 `direct`、`programmatic` 或两者；未配置时默认为 `direct`。也可在 Agno Toolkit 配置上使用相同规则，逐函数映射时使用 Toolkit 注册的函数名。`ptc.programmatic_tools` 是全局便捷白名单，只额外授予 `programmatic` 权限，不会取消 `direct` 权限；`prefer_programmatic_calling` 只调整 PTC 指令中的引导，不改变权限或可见性。
+
+- 只有 `programmatic` 权限的工具会从普通模型工具列表隐藏，并仅可经 `tools.<工具名>` 调用；同时有 `direct` 与 `programmatic` 权限的工具仍可由两种方式调用。
+- 若未启用 PTC，或 Python / Eryx 运行时不可用，`programmatic` 授权不会导致工具被隐藏：工具仍保留为普通模型工具，并会记录警告。
+- `tools` 的工具调用和会话访问受每轮调用预算、执行超时、输出大小和沙箱内存等限制；相关限制可通过 `ptc.timeout`、`max_output_chars`、`max_result_bytes`、`max_memory_mb`、`max_host_calls`、`max_side_effect_calls` 等配置调整。
+- 会话读取 API 默认可用；发送、私信、管理操作和命令执行分别由 `session_send_enabled`、`session_private_message_enabled`、`allow_admin_session_apis`、`allow_command_execute` 控制，默认关闭。私信默认只允许发给当前请求者；允许任意收件人还需显式开启 `allow_arbitrary_private_messages`。当前私聊中的请求者回复经共享回复事件处理；群聊上下文中的私信按 Entari 私信 API 发送。
+- 开启当前会话发送能力后，发送、编辑和 reaction 操作仍经过 `LLMResponseEvent`，可被其他插件拦截或替换；该事件的 `source` 为 `"ptc"`，普通 LLM 回复则为 `"llm"`。
+
 ### 配置与热重载
 
 插件使用 `Config` 对象管理模型、提示词、上下文长度以及工具调用的最大循环步数。修改 Entari 插件配置并触发 `ConfigReload` 事件可以热重载这些设置。
@@ -309,6 +395,8 @@ resp = await llm.generate("Hello world")
   - `_litellm.py` - LiteLLM 可选依赖的懒加载入口
   - `skills/` - 内置技能目录（如 `skills/xml-output/SKILL.md`）
   - `service.py` - LLM 服务实现（Agent 调用、工具调用处理、vision、token/费用统计等）
+  - `ptc/` - PTC 沙箱、持久运行时、工具与会话桥接
+  - `builtins/tools/ptc.py` - `ptc_execute` / `ptc_reset` 控制工具
   - `handlers/` - Entari 事件处理器（chat、command、check 等）
   - `tools/` - 插件提供的工具注册逻辑与内置工具（如 image_vision、webpage_processor）
 - `main.py` - 一个简单的启动示例
