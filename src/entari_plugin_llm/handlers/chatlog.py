@@ -1,4 +1,4 @@
-from arclet.entari import MessageCreatedEvent, Reply, plugin
+from arclet.entari import MessageCreatedEvent, Reply, plugin, Session
 from arclet.entari.event.api import SendResponse
 from arclet.entari.event.base import MessageDeletedEvent
 from entari_plugin_database import SqlalchemyService, get_session
@@ -57,6 +57,7 @@ def build_reply_snapshot(reply: Reply, account_id: str, db_id: int | None, reply
 @plugin.listen(MessageCreatedEvent, label="记录消息", priority=2)
 async def record_message(
     event: MessageCreatedEvent,
+    session: Session,
     _: SqlalchemyService,
     reply: Reply | None = None,
     is_notice_me: bool = False,
@@ -65,6 +66,8 @@ async def record_message(
     if not _conf.chatlog_enabled:
         return
     if event.user.id == event.account.self_id:
+        return
+    if _conf.get_chance_of(session) <= 1e-6:
         return
 
     async with get_session(expire_on_commit=False) as db:
@@ -143,8 +146,10 @@ async def record_sent(event: SendResponse, _: SqlalchemyService):
 
 
 @plugin.listen(MessageDeletedEvent, label="记录撤回")
-async def record_recalled(event: MessageDeletedEvent, _: SqlalchemyService):
+async def record_recalled(event: MessageDeletedEvent, session: Session, _: SqlalchemyService):
     if not _conf.chatlog_enabled:
+        return
+    if _conf.get_chance_of(session) <= 1e-6:
         return
     async with get_session(expire_on_commit=False) as db:
         try:
