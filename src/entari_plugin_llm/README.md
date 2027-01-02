@@ -190,6 +190,8 @@ entari_plugin_llm:
 - `auto`（默认）：Agno 只在系统提示中放入技能名称与描述，模型需要时通过 `get_skill_instructions` 工具加载完整指令；同时提供 reference 与 script 工具。
 - `always`：插件把该技能的完整指令直接拼进系统提示，适合“每次回答都必须遵守”的输出格式约束。
 
+技能在系统提示、自动加载元数据与预加载指令中始终按技能名（`skill.name`）字母序排列，不受目录遍历顺序影响，避免无意义的 prompt cache 失效。
+
 内置技能：
 
 - `xml-output`：要求模型返回单个、转义正确的 XML 文档，默认根节点为 `<result>`。
@@ -206,7 +208,7 @@ entari_plugin_llm:
     enabled: false          # 是否启用长期记忆
     mode: auto              # auto：每轮后台抽取；agentic：由模型主动调用工具
     model: null             # 抽取记忆用的模型别名，null 复用当前模型
-    max_memories: 50        # 注入提示词的记忆条数上限，0 表示不限
+    max_memories: 50        # 注入上下文的记忆条数上限（按最近更新排序），0 表示不限
   session_ttl_days: 30      # 超过多少天未触发的会话会被删除，null / 0 关闭
   strip_history_media: true # 历史图片替换为文字（识别过的保留描述），避免链接过期导致整轮请求失败
   silent_reply: true        # 非明确对机器人说话时，允许模型调用 no_reply 结束本轮
@@ -215,7 +217,8 @@ entari_plugin_llm:
 - 记忆按会话所有者隔离：私聊按用户，群聊按 `平台:频道ID`——也就是**同一个群共享一份记忆**。
 - 对话会话也按相同规则归属：私聊按用户隔离，群聊同一频道共享会话、模型设置和历史；同一所有者的对话会串行处理。插件不会额外把群聊中的旁观消息缓存在内存并自动注入上下文；需要查询频道消息时可启用下方的聊天记录功能。
 - `auto` 模式每轮会多一次后台 LLM 调用用于抽取记忆；群聊消息多时建议给 `memory.model` 配一个便宜的小模型。
-- 注入时只取最近 `max_memories` 条，数据库中的记忆不会被删除。
+- 记忆不会写入系统提示词，而是在每轮请求中作为当前用户消息之后的临时上下文消息注入（不进入会话历史，也不会被自动记忆抽取再次当作对话内容）；`max_memories` 只限制注入条数，按 `updated_at` 排序后取最近更新（相同时间按 `memory_id` 稳定排序），数据库中的记忆不会被删除。这样记忆更新只会改变本轮尾部上下文，不会破坏系统提示、工具定义与历史前缀的 prompt cache。
+- `agentic` 模式同样会把当前记忆快照放进上述临时上下文，并在系统提示中加入静态的 `update_user_memory` 使用说明；`auto` 模式继续每轮后台抽取记忆。
 - 会话清理在启动时执行一次，之后每 6 小时检查一次；删除过期会话时同步清理当前会话指针和模型设置。
 - `strip_history_media` 只处理历史消息；当前消息的图片仍会正常传给视觉模型。历史图片第一次被清理时会永久替换为文字，避免下一轮再次下载过期链接。如果模型之前通过视觉工具识别过这张图，会用 `[历史图片: 描述]` 代替占位文字（描述缓存在 `.entari/data/entari_plugin_llm/image_descriptions.json`，最多保留 500 条）。
 - `silent_reply` 只对“没有被 @ / 没有回复机器人”的触发生效（例如按概率插话）；明确叫到机器人时仍然必须回复。
@@ -271,7 +274,7 @@ async def replace_reply(event: LLMResponseEvent):
     return event.message
 ```
 
-- `LLMCollectVariableEvent` 提供 `session`、`llm_session`、`user_message`，其中 `instructions` 会拼接到本次系统提示词中。
+- `LLMCollectVariableEvent` 提供 `session`、`llm_session`、`user_message`；`instructions` 以及事件返回的变量会作为动态上下文，合并进当前用户消息之后的临时消息（不进入会话历史，也不拼进系统提示词），以保持系统提示词稳定并提高 prompt cache 命中率。
 - `LLMResponseEvent.message` 是即将发送的 `MessageChain`；该事件在普通对话与 `/llm ask` 两条路径上都会触发。
 - `LLMToolEvent` 在工具调用时分发，包含目标工具、参数、会话和可用执行器；其他插件可以订阅它以观察或按事件返回值处理工具调用。
 - Agno 运行期间的生命周期事件通过 `entari_plugin_llm.event.agent` 发布为 `AgentEvent`，携带原始 Agno 事件及可用的会话、模型配置上下文。大多数事件是通知；`reasoning_step` 和 `output_model_response_completed` 支持 waterfall，`pre_hook_started` 与 `tool_call_error` 使用 post 语义。
@@ -292,6 +295,20 @@ models:
 ```
 
 对于 GPT-5 / o 系列等不接受采样参数的模型，插件会自动忽略 `temperature`、`top_p`、`frequency_penalty`、`presence_penalty` 并输出一条警告。
+
+Anthropic 原生适配器默认开启 `cache_system_prompt: true` 与 `cache_tools: true`（5 分钟缓存）；可以在 `extra` 中显式覆盖为 `false`，或设置 `extended_cache_time: true` 使用 1 小时缓存。还支持通过 `system_prompt_blocks` 追加独立的 system 块（元素可写 `text`、`cache`、`ttl: 5m | 1h`，插件会把 dict 转换为 Agno 的 `SystemPromptBlock`）：
+
+```yaml
+models:
+  - name: claude-sonnet-4
+    extra:
+      system_prompt_blocks:
+        - text: "以下是需要长期缓存的补充说明。"
+          cache: true
+          ttl: 5m
+```
+
+Anthropic 不允许在 `5m` 缓存块之后追加更长的 `1h` 缓存块（TTL 顺序需递增）；同时只有当缓存前缀达到 provider 的最小 token 数（Anthropic 通常约 1024 tokens）时才会实际命中缓存。
 
 ## 基本用法（示例）
 

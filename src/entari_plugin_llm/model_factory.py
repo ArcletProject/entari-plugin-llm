@@ -118,6 +118,7 @@ _register(
         api_key_env=("ANTHROPIC_API_KEY",),
         litellm_prefix="anthropic",
         extra_name="anthropic",
+        defaults={"cache_system_prompt": True, "cache_tools": True},
     )
 )
 _register(
@@ -856,6 +857,19 @@ def _connection_kwargs(
     return kwargs
 
 
+def _normalize_anthropic_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    blocks = kwargs.get("system_prompt_blocks")
+    if not isinstance(blocks, list) or not any(isinstance(block, dict) for block in blocks):
+        return kwargs
+    from agno.models.anthropic.claude import SystemPromptBlock
+
+    normalized = dict(kwargs)
+    normalized["system_prompt_blocks"] = [
+        SystemPromptBlock(**block) if isinstance(block, dict) else block for block in blocks
+    ]
+    return normalized
+
+
 def _instantiate_native(
     spec: ProviderSpec,
     model_id: str,
@@ -867,6 +881,8 @@ def _instantiate_native(
     constructor_extra, api_params = _split_extra(model_class, model_config.extra, request_params)
     constructor_extra, api_params = _drop_unsupported_params(spec, model_id, constructor_extra, api_params)
     kwargs.update(constructor_extra)
+    if spec.key == "anthropic":
+        kwargs = _normalize_anthropic_kwargs(kwargs)
     if api_params:
         kwargs["request_params"] = api_params
     return model_class(**kwargs)

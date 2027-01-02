@@ -102,9 +102,24 @@ def resolve_skill_path(name: str) -> Path:
     raise SkillError(f"Skill {name!r} not found. Use a built-in skill name or a path containing SKILL.md.")
 
 
+class _SortedLocalSkills(LocalSkills):
+    """LocalSkills loader that returns skills in a stable order."""
+
+    def load(self):
+        return sorted(super().load(), key=lambda skill: skill.name)
+
+
+class _SortedSkills(Skills):
+    """Skills collection whose loaded skills are ordered by name."""
+
+    def _load_skills(self) -> None:
+        super()._load_skills()
+        self._skills = dict(sorted(self._skills.items()))
+
+
 @lru_cache(maxsize=16)
 def _load_skills(paths: tuple[str, ...]) -> Skills:
-    return Skills(loaders=[LocalSkills(path) for path in paths])
+    return _SortedSkills(loaders=[_SortedLocalSkills(path) for path in paths])
 
 
 def _load_selected_skills(selections: Sequence[SkillSelection]) -> Skills:

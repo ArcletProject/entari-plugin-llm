@@ -21,7 +21,7 @@ from .config import ScopedModel, _conf, get_model_config
 from .event.agent import AgentEvent, dispatch_agent_event
 from .history import strip_history_media
 from .image_memory import remember_image
-from .memory import build_memory_manager
+from .memory import AGENTIC_MEMORY_INSTRUCTIONS, build_memory_manager, load_memory_context
 from .model_factory import create_model
 from .pricing import resolve_metrics_cost
 from .response import GenericResponse
@@ -37,6 +37,37 @@ current_run_context: ContextVar[RunContext | None] = ContextVar("entari_plugin_l
 
 class _RunAborted(Exception):
     pass
+
+
+def _dynamic_context_text(
+    extra_instructions: list[str] | None,
+    variables: dict[str, Any] | None,
+    memory_context: str = "",
+) -> str:
+    parts: list[str] = []
+    if extra_instructions:
+        extra = "\n\n".join(item for item in extra_instructions if item)
+        if extra:
+            parts.append(extra)
+    if variables:
+        parts.append(
+            "下列是用以辅助你思考回答的变量：\n"
+            + "\n".join(f"- **{key}**: {value!r}" for key, value in variables.items())
+        )
+    if memory_context:
+        parts.append(memory_context)
+    return "\n\n".join(parts)
+
+
+def _append_dynamic_context(message: str | list[Message], dynamic_text: str) -> list[Message]:
+    # Ephemeral context must stay after the user message for prefix caching, and
+    # must not use temporary=True because some Agno adapters drop temporary messages.
+    ephemeral = Message(role="user", content=dynamic_text, add_to_agent_memory=False)
+    if isinstance(message, str):
+        return [Message(role="user", content=message), ephemeral]
+    if isinstance(message, Message):
+        return [message, ephemeral]
+    return [*message, ephemeral]
 
 
 class LLMService(Service):
@@ -204,18 +235,17 @@ class LLMService(Service):
         else:
             instructions = model_config.prompt or _conf.prompt or None
 
-        if extra_instructions:
-            extra = "\n\n".join(item for item in extra_instructions if item)
-            if extra:
-                instructions = f"{instructions}\n\n{extra}" if instructions else extra
-
-        if variables:
-            variable_instructions = "下列是用以辅助你思考回答的变量：\n" + "\n".join(
-                f"- **{key}**: {value!r}" for key, value in variables.items()
-            )
-            instructions = f"{instructions}\n\n{variable_instructions}" if instructions else variable_instructions
         if instructions is not None:
             instructions += "\n\n" + _conf.bystander_prompt
+
+        memory_manager = None
+        if llm_session is not None:
+            memory_manager = build_memory_manager(self._db, _conf.memory)
+            if memory_manager is not None and _conf.memory.mode == "agentic":
+                instructions = (
+                    f"{instructions}\n\n{AGENTIC_MEMORY_INSTRUCTIONS}" if instructions else AGENTIC_MEMORY_INSTRUCTIONS
+                )
+
         instructions, agent_skills = apply_skills(instructions, resolve_selections(model_config, _conf.skills))
 
         model_request_params = request_params or None
@@ -227,6 +257,7 @@ class LLMService(Service):
             "instructions": instructions,
             "tools": tools,
             "markdown": False,
+            "add_memories_to_context": False,
         }
         if agent_skills is not None:
             agent_kwargs["skills"] = agent_skills
@@ -246,7 +277,6 @@ class LLMService(Service):
             if _conf.max_tool_calls_from_history is not None:
                 agent_kwargs["max_tool_calls_from_history"] = _conf.max_tool_calls_from_history
 
-            memory_manager = build_memory_manager(self._db, _conf.memory)
             if memory_manager is not None:
                 agent_kwargs["memory_manager"] = memory_manager
                 if _conf.memory.mode == "agentic":
@@ -259,6 +289,14 @@ class LLMService(Service):
             agent_kwargs["pre_hooks"] = [strip_history_media]
 
         agent = Agent(**agent_kwargs)
+        memory_context = (
+            await load_memory_context(memory_manager, str(llm_session.user_id))
+            if memory_manager is not None and llm_session is not None
+            else ""
+        )
+        dynamic_text = _dynamic_context_text(extra_instructions, variables, memory_context)
+        if dynamic_text:
+            message = _append_dynamic_context(message, dynamic_text)
         run_context = (
             RunContext(
                 run_id=str(uuid4()),
